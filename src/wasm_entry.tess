@@ -1,0 +1,1491 @@
+;;; WebAssembly (`wasm32-freestanding`) entrypoint for running the self-hosted Tess compiler
+;;; inside a browser or JS runtime (`tess.wasm` for the Tess Playground).
+;;; 1:1 ABI & metadata parity with Stage 0 (`driver/wasm.zig`).
+;;;
+;;; Memory & Result Protocol (zero Wasm imports, single linear Memory 0 `'Static`):
+;;; - Host allocates input buffers via `tess_alloc(len)` and frees via `tess_free(ptr, len)`
+;;; - Compiler functions return a status code (`0` = ok, `1` = compile error, `2` = internal error)
+;;;   and store output slices in four fixed slots readable via `tess_result_ptr(slot)` and
+;;;   `tess_result_len(slot)`:
+;;;     - slot 0: emitted `.wasm` or `.spv` binary bytes (populated by `tess_compile`)
+;;;     - slot 1: textual IR dump or SPIR-V disassembly (`tess_dump`, `tess_compile` shaders, `tess_disasm_spv`)
+;;;     - slot 2: formatted diagnostics (errors + warnings with source carets)
+;;;     - slot 3: JSON metadata (entry/exports/imports/globals/tags/diagnostics/stats/hover)
+
+ids = /tess/core/ids
+sp = /tess/core/span
+dg = /tess/core/diag
+tgt = /tess/core/target
+db = /tess/core/db
+tk = /tess/text/token
+lex = /tess/text/lexer
+psr = /tess/text/parser
+red = /tess/text/reduce
+dmp = /tess/text/dump
+tm = /tess/ir/term
+irmod = /tess/ir/module
+pr = /tess/ir/pretty
+sidx = /tess/sema/semantic_index
+elab = /tess/sema/elab/elab
+mids = /tess/mir/ids
+mty = /tess/mir/types
+mmod = /tess/mir/module
+mfmt = /tess/mir/format
+mver = /tess/mir/verify
+vgpu = /tess/mir/verify_gpu
+lctx = /tess/mir/lower/ctx
+mlow = /tess/mir/lower/lower
+mopt = /tess/mir/opt/pipeline
+enc = /tess/wasm/enc
+abi = /tess/wasm/abi
+wem = /tess/wasm/emitter
+wabim = /tess/wasm/abi_manifest
+spvem = /tess/spv/emitter
+spvdis = /tess/spv/dis
+pos = /tess/lsp/position
+sfeat = /tess/lsp/semantic_features
+estd = ~/embed_std
+
+private slot_wasm : U32 = 0
+private slot_text : U32 = 1
+private slot_diag : U32 = 2
+private slot_meta : U32 = 3
+private num_slots : USize = 4
+
+private flag_no_verify : U32 = 1 bshl 0
+private flag_no_export_tags : U32 = 1 bshl 1
+private flag_frontend_only : U32 = 1 bshl 2
+private flag_unchecked : U32 = 1 bshl 3
+private flag_mir_opt_basic : U32 = 1 bshl 4
+private flag_mir_opt_full : U32 = 1 bshl 5
+private flag_emit_opt : U32 = 1 bshl 6
+private flag_target_spirv32 : U32 = 1 bshl 7
+
+private dump_flag_show_trivia : U32 = 1 bshl 0
+private dump_flag_show_origin : U32 = 1 bshl 1
+private dump_flag_mir_opt_basic : U32 = 1 bshl 2
+private dump_flag_mir_opt_full : U32 = 1 bshl 3
+
+private DumpStage = enum [/attr/backing U32] {
+    .tokens = 0
+    .cst = 1
+    .ast = 2
+    .core = 3
+    .mir = 4
+    .spv = 5
+    .abi = 6
+}
+
+private SlotBuf = struct {
+    .buf: /mem/ArrayList 'Shared U8 = (/mem/ArrayList 'Shared U8).empty
+}
+
+private HoverSnapshot = newtype struct {
+    .cdb: db/CompilerDb 'Shared
+    .sid: ids/SourceId
+    .sidx: sidx/SemanticIndex 'Shared
+} with
+    deinit = fun self: ptr $R2 Self -> ()
+        with [/mem/ReadWrite R2, /mem/ReadWrite 'Shared, /mem/Alloc 'Shared].
+            self.sidx.deinit ()
+            self.cdb.deinit ()
+
+private g_alloc : /mem/WasmAllocator = shared /mem/WasmAllocator.empty
+private g_slots : array 4 SlotBuf = shared [SlotBuf{}, SlotBuf{}, SlotBuf{}, SlotBuf{}]
+private g_snapshot : opt ptr 'Shared HoverSnapshot = shared null
+
+;;; Pure in-memory `SourceLoader` handler — all stdlib modules live in `cdb.virtual_modules`.
+private runMemoryLoader = fun
+    body: fun () -> $O with [db/SourceLoader 'Shared, ...$Rest]
+-> O with [...Rest].
+    body () where
+        (db/SourceLoader 'Shared).readFile _ => null
+        (db/SourceLoader 'Shared).fileExists _ => false
+
+private clearSnapshot = fun () -> () with [/mem/ReadWrite 'Shared, /mem/Alloc 'Shared].
+    when g_snapshot is val snap.
+        snap.deinit ()
+        /mem/destroy snap
+        g_snapshot <- null
+
+private storeSnapshot = fun
+    snap_ptr: ptr 'Shared HoverSnapshot
+-> () with [/mem/ReadWrite 'Shared, /mem/Alloc 'Shared].
+    clearSnapshot ()
+    g_snapshot <- snap_ptr
+
+private clearResults = fun () -> () with [/mem/ReadWrite 'Shared, /mem/Alloc 'Shared].
+    i = local USize 0
+    while i < num_slots.
+        g_slots[i].buf.deinit ()
+        g_slots[i].buf <- (/mem/ArrayList 'Shared U8).empty
+        i <- i + 1
+
+private setResultMove = fun
+    slot: U32
+    buf_val: /mem/ArrayList 'Shared U8
+-> () with [/mem/ReadWrite 'Shared, /mem/Alloc 'Shared].
+    when USize slot >= num_slots.
+        tmp = local buf_val
+        tmp.deinit ()
+        return ()
+    idx = USize slot
+    g_slots[idx].buf.deinit ()
+    g_slots[idx].buf <- buf_val
+
+private inputSlice = fun src_ptr: USize, src_len: USize -> ptr 'Shared slice U8.
+    when src_ptr == 0 or src_len == 0.
+        return /mem/emptySlice 'Shared U8
+    /unsafe/eraseAction. do
+        raw: ptr 'Shared buffer U8 = /refl/bitCast src_ptr
+        raw[0 ..< src_len]
+
+;; JSON & Diagnostics Formatting Helpers
+
+private writeJsonStr = fun
+    out: ptr $Ro (/mem/ArrayList 'Shared U8)
+    s: ptr $Rs slice U8
+-> () with [/mem/ReadWrite Ro, /mem/ReadWrite 'Shared, /mem/Alloc 'Shared, /mem/Read Rs, /ctrl/Err].
+    /json/writeStringBuf out s
+
+private writeU64Dec = fun
+    out: ptr $Ro (/mem/ArrayList 'Shared U8)
+    v: U64
+-> () with [/mem/ReadWrite Ro, /mem/ReadWrite 'Shared, /mem/Alloc 'Shared, /ctrl/Err].
+    w = /io/arrayListWriter out
+    w.writeUInt v
+
+private severityName = fun sev: dg/Severity -> ptr 'Constant slice U8.
+    match sev.
+        .debug => "debug"
+        .note => "note"
+        .warn => "warn"
+        .fail => "fail"
+
+private writeDiagnosticJson = fun
+    cdb: ptr $Rdb (db/CompilerDb 'Shared)
+    d: ptr $Rd (dg/Diagnostic 'Shared)
+    out: ptr $Ro (/mem/ArrayList 'Shared U8)
+-> () with [
+    /mem/Read Rdb
+    /mem/Read Rd
+    /mem/ReadWrite Ro
+    /mem/ReadWrite 'Shared
+    /mem/Alloc 'Shared
+    /ctrl/Err
+].
+    line = local USize 1
+    col = local USize 1
+    span_len = local USize 1
+
+    when d.loc.source.isValid () and not sp/isSentinelSpan d.loc.span.
+        when d.loc.source.toUSize () < cdb.sources.len ().
+            sf = cdb.sourcePtr d.loc.source
+            lc = sf.lookupPos d.loc.span.start
+            line <- USize lc.line + 1
+            col <- USize lc.column + 1
+            raw_len : USize = if d.loc.span.end > d.loc.span.start.
+                USize (d.loc.span.end - d.loc.span.start)
+            else
+                USize 1
+            span_len <- if raw_len > 0. raw_len else USize 1
+
+    out.appendSlice "{\"level\":"
+    writeJsonStr out (severityName d.severity)
+    out.appendSlice ",\"line\":"
+    writeU64Dec out (U64 line)
+    out.appendSlice ",\"column\":"
+    writeU64Dec out (U64 col)
+    out.appendSlice ",\"length\":"
+    writeU64Dec out (U64 span_len)
+    out.appendSlice ",\"message\":"
+    writeJsonStr out (d.msgSlice ())
+    out.append (U8 '}')
+
+private renderDiagListHuman = fun
+    cdb: ptr $Rdb (db/CompilerDb 'Shared)
+    dlist: ptr $Rdl (dg/DiagList 'Shared)
+    stage: ptr 'Constant slice U8
+    out: ptr $Ro (/mem/ArrayList 'Shared U8)
+-> () with [
+    /mem/Read Rdb
+    /mem/Read Rdl
+    /mem/ReadWrite Ro
+    /mem/ReadWrite 'Shared
+    /mem/Alloc 'Shared
+    /ctrl/Err
+].
+    ropts = dg/RenderOptions{ .format = .human, .use_color = false }
+    ds = dlist.items ()
+    /io/withArrayListOut 'Diag out. fun ().
+        i = local USize 0
+        while i < ds.len.
+            dp = dlist.items_buf.getPtr i catch unreachable
+            maybe_sf : opt ptr 'Shared (sp/SourceFile 'Shared) = if dp.loc.source.isValid ().
+                cdb.sourcePtr dp.loc.source
+            else null
+            dg/renderDiagnosticWithOptsOut 'Shared dp stage maybe_sf ropts
+            i <- i + 1
+
+private writeErrorMeta = fun
+    cdb: ptr $Rdb (db/CompilerDb 'Shared)
+    dlist: ptr $Rdl (dg/DiagList 'Shared)
+    stage: ptr 'Constant slice U8
+    fallback_msg: ptr 'Constant slice U8
+    out: ptr $Ro (/mem/ArrayList 'Shared U8)
+-> () with [
+    /mem/Read Rdb
+    /mem/Read Rdl
+    /mem/ReadWrite Ro
+    /mem/ReadWrite 'Shared
+    /mem/Alloc 'Shared
+    /ctrl/Err
+].
+    out.appendSlice "{\"ok\":false,\"stage\":"
+    writeJsonStr out stage
+    out.appendSlice ",\"diagnostics\":["
+    ds = dlist.items ()
+    if ds.len > 0.
+        i = local USize 0
+        while i < ds.len.
+            when i > 0. out.append (U8 ',')
+            dp = dlist.items_buf.getPtr i catch unreachable
+            writeDiagnosticJson cdb dp out
+            i <- i + 1
+    else
+        out.appendSlice "{\"level\":\"fail\",\"line\":1,\"column\":1,\"length\":1,\"message\":"
+        writeJsonStr out fallback_msg
+        out.append (U8 '}')
+    out.appendSlice "]}"
+
+private writeInternalError = fun
+    stage: ptr 'Constant slice U8
+    msg: ptr 'Constant slice U8
+-> () with [/mem/ReadWrite 'Shared, /mem/Alloc 'Shared].
+    do
+        diag_buf = local (/mem/ArrayList 'Shared U8).empty
+        unwind defer diag_buf.deinit ()
+        diag_buf.appendSlice "internal error ("
+        diag_buf.appendSlice stage
+        diag_buf.appendSlice "): "
+        diag_buf.appendSlice msg
+        diag_buf.append (U8 '\n')
+
+        meta_buf = local (/mem/ArrayList 'Shared U8).empty
+        unwind defer meta_buf.deinit ()
+        meta_buf.appendSlice "{\"ok\":false,\"stage\":"
+        writeJsonStr @meta_buf stage
+        meta_buf.appendSlice ",\"diagnostics\":[{\"level\":\"fail\",\"line\":1,\"column\":1,\"length\":1,\"message\":"
+        writeJsonStr @meta_buf msg
+        meta_buf.appendSlice "}]}"
+
+        setResultMove slot_diag diag_buf
+        setResultMove slot_meta meta_buf
+    where
+        /ctrl/Unwind _ => ()
+
+;; Success Metadata JSON (`writeSuccessMeta`, 1:1 with `driver/wasm.zig`)
+
+private archTagName = fun a: tgt/Arch -> ptr 'Constant slice U8.
+    match a.
+        .wasm32 => "wasm32"
+        .x86_64 => "x86_64"
+        .aarch64 => "aarch64"
+        .spirv32 => "spirv32"
+        .spirv64 => "spirv64"
+
+private shaderStageName = fun st: mmod/ShaderStage -> ptr 'Constant slice U8.
+    match st.
+        .vertex => "vertex"
+        .fragment => "fragment"
+        .compute => "compute"
+
+private storageClassName = fun sc: mmod/GpuStorageClass -> ptr 'Constant slice U8.
+    match sc.
+        .uniform => "uniform"
+        .uniform_constant => "uniform_constant"
+        .storage_buffer => "storage_buffer"
+        .push_constant => "push_constant"
+        .workgroup => "workgroup"
+        .input => "input"
+        .output => "output"
+
+private gpuBuiltinName = fun bi: mmod/GpuBuiltin -> ptr 'Constant slice U8.
+    match bi.
+        .position => "position"
+        .frag_coord => "frag_coord"
+        .vertex_index => "vertex_index"
+        .instance_index => "instance_index"
+        .global_invocation_id => "global_invocation_id"
+        .local_invocation_id => "local_invocation_id"
+        .workgroup_id => "workgroup_id"
+        .num_workgroups => "num_workgroups"
+        .local_invocation_index => "local_invocation_index"
+
+private boundaryReprName = fun br: abi/BoundaryRepr -> ptr 'Constant slice U8.
+    match br.
+        .void_rep => "void"
+        .scalar _ => "scalar"
+        .pair => "pair"
+        .flat_mem _ => "flat_mem"
+        .indirect_mem => "indirect_mem"
+
+private valTypeName = fun vt: enc/ValType -> ptr 'Constant slice U8.
+    match vt.
+        .i32 => "i32"
+        .i64 => "i64"
+        .f32 => "f32"
+        .f64 => "f64"
+        .v128 => "v128"
+        .funcref => "funcref"
+        .exnref => "exnref"
+        .ref_cont _ => "ref_cont"
+        .ref_null_cont _ => "ref_null_cont"
+
+private typeKindFallbackName = fun k: mty/MirTypeKind -> ptr 'Constant slice U8.
+    match k.
+        .unit => "unit"
+        .never => "never"
+        .bool_ty => "bool"
+        .int_ty _ => "int"
+        .float_ty _ => "float"
+        .ptr_ty _ => "ptr"
+        .buffer_ty _ => "buffer"
+        .slice_ty _ => "slice"
+        .array_ty _ => "array"
+        .vec_ty _ => "vec"
+        .optional_ty _ => "optional"
+        .enum_ty _ => "enum_ty"
+        .struct_ty _ => "struct_ty"
+        .union_ty _ => "union_ty"
+        .fn_ref _ => "fn_ref"
+        .closure _ => "closure"
+        .exn_ref => "exn_ref"
+        .cont_ref _ => "cont_ref"
+        .image2d => "image2d"
+        .sampler => "sampler"
+        .opaque_ty => "opaque"
+
+private isByteSliceType = fun
+    mod: ptr $Rmod (mmod/MirModule 'Shared)
+    tid: mids/MirTypeId
+-> Bool with [/mem/Read Rmod, /mem/Read 'Shared].
+    match (mod.getType tid).kind.
+        .slice_ty s => do
+            when s.memory != mod.default_memory. return false
+            match (mod.getType s.elem).kind.
+                .int_ty ii => not ii.signed and ii.bits == 8
+                _ => false
+        _ => false
+
+private isErrorStringPayload = fun
+    mod: ptr $Rmod (mmod/MirModule 'Shared)
+    payload_ty: mids/MirTypeId
+-> Bool with [/mem/Read Rmod, /mem/Read 'Shared].
+    when isByteSliceType mod payload_ty. return true
+    match (mod.getType payload_ty).kind.
+        .struct_ty st => do
+            fs = mod.types.getStructFields st.fields
+            fs.len == 1 and isByteSliceType mod fs[0].ty
+        _ => false
+
+private writeTypeDescriptorJson = fun
+    mod: ptr $Rmod (mmod/MirModule 'Shared)
+    tid_in: mids/MirTypeId
+    out: ptr $Ro (/mem/ArrayList 'Shared U8)
+-> () with [
+    /mem/Read Rmod
+    /mem/ReadWrite Ro
+    /mem/ReadWrite 'Shared
+    /mem/Alloc 'Shared
+    /ctrl/Err
+].
+    tid = local tid_in
+    guard = local USize 0
+    while guard < 8.
+        k = (mod.getType tid).kind
+        match k.
+            .enum_ty e => match e.backing_int.
+                val bi => do
+                    tid <- bi
+                    guard <- guard + 1
+                    continue
+                null => do
+                    out.appendSlice "{\"kind\":\"unit\",\"signed\":false,\"bits\":0,\"isByteSlice\":false}"
+                    return ()
+            .unit => do
+                out.appendSlice "{\"kind\":\"unit\",\"signed\":false,\"bits\":0,\"isByteSlice\":false}"
+                return ()
+            .never => do
+                out.appendSlice "{\"kind\":\"never\",\"signed\":false,\"bits\":0,\"isByteSlice\":false}"
+                return ()
+            .bool_ty => do
+                out.appendSlice "{\"kind\":\"bool\",\"signed\":false,\"bits\":1,\"isByteSlice\":false}"
+                return ()
+            .int_ty ii => do
+                out.appendSlice "{\"kind\":\"int\",\"signed\":"
+                out.appendSlice (if ii.signed. "true" else "false")
+                out.appendSlice ",\"bits\":"
+                writeU64Dec out (U64 ii.bits)
+                out.appendSlice ",\"isByteSlice\":false}"
+                return ()
+            .float_ty flt => do
+                bits : U64 = match flt.
+                    .f16 => 16
+                    .f32 => 32
+                    .f64 => 64
+                    .f128 => 128
+                out.appendSlice "{\"kind\":\"float\",\"signed\":true,\"bits\":"
+                writeU64Dec out bits
+                out.appendSlice ",\"isByteSlice\":false}"
+                return ()
+            .ptr_ty _ | .buffer_ty _ => do
+                out.appendSlice "{\"kind\":\"ptr\",\"signed\":false,\"bits\":32,\"isByteSlice\":false}"
+                return ()
+            .slice_ty _ => do
+                is_bs = isByteSliceType mod tid
+                out.appendSlice "{\"kind\":\"slice\",\"signed\":false,\"bits\":64,\"isByteSlice\":"
+                out.appendSlice (if is_bs. "true" else "false")
+                out.append (U8 '}')
+                return ()
+            _ => do
+                out.appendSlice "{\"kind\":\""
+                out.appendSlice (typeKindFallbackName k)
+                out.appendSlice "\",\"signed\":false,\"bits\":0,\"isByteSlice\":false}"
+                return ()
+    out.appendSlice "{\"kind\":\"unit\",\"signed\":false,\"bits\":0,\"isByteSlice\":false}"
+
+private writeFuncExportJson = fun
+    mod: ptr $Rmod (mmod/MirModule 'Shared)
+    interner: ptr $Ri (/mem/StringInterner 'Shared)
+    f: ptr $Rf (mmod/MirFunction 'Shared)
+    is_entry: Bool
+    out: ptr $Ro (/mem/ArrayList 'Shared U8)
+-> () with [
+    /mem/Read Rmod
+    /mem/Read Ri
+    /mem/Read Rf
+    /mem/ReadWrite Ro
+    /mem/ReadWrite 'Shared
+    /mem/Alloc 'Shared
+    /ctrl/Err
+].
+    f_abi = local abi/computeFuncAbi 'Shared mod f.sig
+    defer f_abi.deinit ()
+
+    out.appendSlice "{\"name\":"
+    writeJsonStr out (interner.get f.name)
+    out.appendSlice ",\"isEntry\":"
+    out.appendSlice (if is_entry. "true" else "false")
+    out.appendSlice ",\"hasSret\":"
+    out.appendSlice (if f_abi.has_sret. "true" else "false")
+    out.appendSlice ",\"params\":["
+
+    params = mod.types.getTypeList f.sig.params
+    preprs = f_abi.param_reprs.slice ()
+    first_p = local true
+    pi = local USize 0
+    while pi < params.len and pi < preprs.len.
+        pr_v = preprs[pi]
+        unless pr_v is .void_rep.
+            unless first_p. out.append (U8 ',')
+            first_p <- false
+            out.appendSlice "{\"repr\":"
+            writeJsonStr out (boundaryReprName pr_v)
+            out.appendSlice ",\"type\":"
+            writeTypeDescriptorJson mod params[pi] out
+            out.append (U8 '}')
+        pi <- pi + 1
+
+    out.appendSlice "],\"result\":{\"repr\":"
+    writeJsonStr out (boundaryReprName f_abi.result_repr)
+    out.appendSlice ",\"type\":"
+    writeTypeDescriptorJson mod f.sig.result out
+    out.appendSlice ",\"wasmResults\":["
+    wres = f_abi.wasm_results.slice ()
+    ri = local USize 0
+    while ri < wres.len.
+        when ri > 0. out.append (U8 ',')
+        writeJsonStr out (valTypeName wres[ri])
+        ri <- ri + 1
+    out.appendSlice "]}}"
+
+private resolveMemExportName = fun
+    mod: ptr $Rmod (mmod/MirModule 'Shared)
+    interner: ptr $Ri (/mem/StringInterner 'Shared)
+    target_mid: mids/MemoryId
+    out: ptr $Ro (/mem/ArrayList 'Shared U8)
+-> () with [
+    /mem/Read Rmod
+    /mem/Read Ri
+    /mem/ReadWrite Ro
+    /mem/ReadWrite 'Shared
+    /mem/Alloc 'Shared
+    /ctrl/Err
+].
+    out.clear ()
+    when target_mid == mod.default_memory.
+        out.appendSlice "memory"
+        return ()
+    m = mod.getMemory target_mid
+    if m.name != tm/invalid_name.
+        out.appendSlice (interner.get m.name)
+    else
+        out.appendSlice "mem"
+        writeU64Dec out (U64 (target_mid.raw ()))
+
+private classifyImportHandler = fun
+    mname: ptr $Rm slice U8
+    sname: ptr $Rs slice U8
+-> ptr 'Constant slice U8 with [/mem/Read Rm, /mem/Read Rs].
+    when /str/eql mname "env" and /str/eql sname "console_log".
+        return "console_log"
+    unless /str/eql mname "tess_rt".
+        return "unknown"
+    if /str/eql sname "stdout_write". "stdout_write"
+    else if /str/eql sname "stderr_write". "stderr_write"
+    else if /str/eql sname "vmem_map" or /str/startsWith sname "vmem_map_". "vmem_map"
+    else if /str/eql sname "vmem_unmap" or /str/startsWith sname "vmem_unmap_". "vmem_unmap"
+    else if /str/eql sname "vmem_protect" or /str/startsWith sname "vmem_protect_". "vmem_protect"
+    else if /str/eql sname "clock_now". "clock_now"
+    else if /str/eql sname "clock_wall_ns". "clock_wall_ns"
+    else if /str/eql sname "sleep_ms". "sleep_ms"
+    else if /str/eql sname "isatty". "isatty"
+    else if /str/eql sname "args_count". "args_count"
+    else if /str/eql sname "args_get". "args_get"
+    else if /str/eql sname "argv0". "argv0"
+    else if /str/eql sname "host_os". "host_os"
+    else if /str/eql sname "host_arch". "host_arch"
+    else if /str/eql sname "stdin_read". "stdin_read"
+    else if /str/eql sname "exit". "exit"
+    else if /str/eql sname "env_get". "env_get"
+    else if /str/eql sname "fs_read_file". "fs_read_file"
+    else if /str/eql sname "fs_write_file". "fs_write_file"
+    else if /str/eql sname "fs_stat". "fs_stat"
+    else if /str/eql sname "fs_open_read". "fs_open_read"
+    else if /str/eql sname "fs_open_write". "fs_open_write"
+    else if /str/eql sname "fs_read". "fs_read"
+    else if /str/eql sname "fs_write". "fs_write"
+    else if /str/eql sname "fs_close". "fs_close"
+    else if /str/eql sname "fs_rename". "fs_rename"
+    else if /str/eql sname "fs_remove". "fs_remove"
+    else if /str/eql sname "fs_mkdir". "fs_mkdir"
+    else if /str/eql sname "fs_cwd". "fs_cwd"
+    else if /str/eql sname "fs_realpath". "fs_realpath"
+    else if /str/eql sname "fs_list_dir". "fs_list_dir"
+    else if /str/eql sname "proc_run". "proc_run"
+    else if /str/eql sname "proc_run_capture". "proc_run_capture"
+    else "unknown"
+
+private writeSuccessMeta = fun
+    cdb: ptr $Rdb (db/CompilerDb 'Shared)
+    mod: ptr $Rmod (mmod/MirModule 'Shared)
+    wasm_len: USize
+    dlist: ptr $Rdl (dg/DiagList 'Shared)
+    export_tags: Bool
+    out: ptr $Ro (/mem/ArrayList 'Shared U8)
+-> () with [
+    /mem/Read Rdb
+    /mem/Read Rmod
+    /mem/Read Rdl
+    /mem/ReadWrite Ro
+    /mem/ReadWrite 'Shared
+    /mem/Alloc 'Shared
+    /ctrl/Err
+].
+    intn = @cdb.interner
+    out.appendSlice "{\"ok\":true,\"stage\":\"ok\",\"target\":"
+    writeJsonStr out (archTagName mod.target.arch)
+
+    ;; shaders
+    out.appendSlice ",\"shaders\":["
+    nf = mod.functions.len ()
+    first_sh = local true
+    fi = local USize 0
+    while fi < nf.
+        fp = mod.getFuncPtr (mids/FuncId.fromUSize fi)
+        when fp.gpu is val gpu.
+            unless first_sh. out.append (U8 ',')
+            first_sh <- false
+            out.appendSlice "{\"name\":"
+            writeJsonStr out (intn.get fp.name)
+            out.appendSlice ",\"stage\":"
+            writeJsonStr out (shaderStageName gpu.stage)
+            if gpu.has_workgroup_size.
+                out.appendSlice ",\"workgroupSize\":["
+                writeU64Dec out (U64 gpu.wg_x)
+                out.append (U8 ',')
+                writeU64Dec out (U64 gpu.wg_y)
+                out.append (U8 ',')
+                writeU64Dec out (U64 gpu.wg_z)
+                out.appendSlice "]}"
+            else
+                out.appendSlice ",\"workgroupSize\":null}"
+        fi <- fi + 1
+
+    ;; GPU bindings
+    out.appendSlice "],\"bindings\":["
+    ng = mod.globals.len ()
+    first_b = local true
+    gi = local USize 0
+    while gi < ng.
+        g = mod.getGlobal (mids/GlobalId.fromUSize gi)
+        when g.gpu is val gm.
+            unless first_b. out.append (U8 ',')
+            first_b <- false
+            out.appendSlice "{\"name\":"
+            writeJsonStr out (intn.get g.name)
+            out.appendSlice ",\"storageClass\":"
+            writeJsonStr out (storageClassName gm.storage_class)
+            out.appendSlice ",\"set\":"
+            match gm.set.
+                val s => writeU64Dec out (U64 s)
+                null => out.appendSlice "null"
+            out.appendSlice ",\"binding\":"
+            match gm.binding.
+                val b => writeU64Dec out (U64 b)
+                null => out.appendSlice "null"
+            out.appendSlice ",\"location\":"
+            match gm.location.
+                val l => writeU64Dec out (U64 l)
+                null => out.appendSlice "null"
+            out.appendSlice ",\"builtin\":"
+            match gm.builtin.
+                val bi => writeJsonStr out (gpuBuiltinName bi)
+                null => out.appendSlice "null"
+            out.appendSlice ",\"nonWritable\":"
+            out.appendSlice (if gm.non_writable. "true" else "false")
+            out.appendSlice ",\"sizeBytes\":"
+            writeU64Dec out (mty/entryByteSize (mod.getType g.ty))
+            out.append (U8 '}')
+        gi <- gi + 1
+
+    ;; stats
+    out.appendSlice "],\"stats\":{\"funcs\":"
+    writeU64Dec out (U64 nf)
+    out.appendSlice ",\"types\":"
+    writeU64Dec out (U64 (mod.types.len ()))
+    out.appendSlice ",\"memories\":"
+    writeU64Dec out (U64 (mod.memories.len ()))
+    out.appendSlice ",\"globals\":"
+    writeU64Dec out (U64 ng)
+    out.appendSlice ",\"tags\":"
+    writeU64Dec out (U64 (mod.tags.len ()))
+    out.appendSlice ",\"wasmBytes\":"
+    writeU64Dec out (U64 wasm_len)
+    out.appendSlice "},\"exports\":["
+
+    ;; exported functions
+    first_exp = local true
+    fi <- 0
+    while fi < nf.
+        fid = mids/FuncId.fromUSize fi
+        fp = mod.getFuncPtr fid
+        when fp.body_kind == .defined.
+            is_entry = match mod.entry_func.
+                val ef => ef == fid
+                null => false
+            when fp.visibility == .public or is_entry.
+                unless first_exp. out.append (U8 ',')
+                first_exp <- false
+                writeFuncExportJson mod intn fp is_entry out
+        fi <- fi + 1
+
+    ;; external imports
+    out.appendSlice "],\"imports\":["
+    mem_name_buf = local (/mem/ArrayList 'Shared U8).empty
+    defer mem_name_buf.deinit ()
+    first_imp = local true
+    fi <- 0
+    while fi < nf.
+        fp = mod.getFuncPtr (mids/FuncId.fromUSize fi)
+        when fp.body_kind == .external.
+            mname = intn.get fp.external_spec.module_name
+            sname = intn.get fp.external_spec.symbol_name
+            f_abi = local abi/computeFuncAbi 'Shared mod fp.sig
+            defer f_abi.deinit ()
+
+            unless first_imp. out.append (U8 ',')
+            first_imp <- false
+            out.appendSlice "{\"module\":"
+            writeJsonStr out mname
+            out.appendSlice ",\"symbol\":"
+            writeJsonStr out sname
+            out.appendSlice ",\"wasmParamCount\":"
+            writeU64Dec out (U64 (f_abi.wasm_params.len ()))
+            out.appendSlice ",\"wasmResultCount\":"
+            writeU64Dec out (U64 (f_abi.wasm_results.len ()))
+
+            handler = classifyImportHandler mname sname
+            mem_name_buf.clear ()
+            mem_name_buf.appendSlice "memory"
+            params = mod.types.getTypeList fp.sig.params
+            if
+                /str/eql handler "console_log" or /str/eql handler "stdout_write" or /str/eql handler "stderr_write"
+                params.len > 0
+            .
+                tmid : mids/MemoryId = match (mod.getType params[0]).kind.
+                    .slice_ty s => s.memory
+                    .ptr_ty p => p.memory
+                    .buffer_ty b => b.memory
+                    _ => mod.default_memory
+                resolveMemExportName mod intn tmid @mem_name_buf
+            else when /str/eql handler "vmem_map".
+                tmid = local mod.default_memory
+                mems = mod.memories.slice ()
+                mi = local USize 0
+                while mi < mems.len.
+                    when mems[mi].kind == .region_linear.
+                        tmid <- mids/MemoryId.fromUSize mi
+                        break
+                    mi <- mi + 1
+                resolveMemExportName mod intn tmid @mem_name_buf
+
+            out.appendSlice ",\"handler\":"
+            writeJsonStr out handler
+            out.appendSlice ",\"memExport\":"
+            writeJsonStr out (mem_name_buf.slice ())
+            out.appendSlice ",\"paramType\":"
+            if params.len > 0.
+                writeTypeDescriptorJson mod params[0] out
+            else
+                out.appendSlice "{\"kind\":\"unit\",\"signed\":false,\"bits\":0,\"isByteSlice\":false}"
+            out.append (U8 '}')
+        fi <- fi + 1
+
+    ;; exported scalar globals
+    out.appendSlice "],\"globals\":["
+    first_g = local true
+    gi <- 0
+    while gi < ng.
+        g = mod.getGlobal (mids/GlobalId.fromUSize gi)
+        when g.visibility == .public.
+            when abi/internalRepr mod g.ty is .scalar _.
+                unless first_g. out.append (U8 ',')
+                first_g <- false
+                out.appendSlice "{\"name\":"
+                writeJsonStr out (intn.get g.name)
+                out.appendSlice ",\"mutable\":"
+                out.appendSlice (if g.mutable. "true" else "false")
+                out.appendSlice ",\"type\":"
+                writeTypeDescriptorJson mod g.ty out
+                out.append (U8 '}')
+        gi <- gi + 1
+
+    ;; exported EH tags
+    out.appendSlice "],\"tags\":["
+    when export_tags.
+        nt = mod.tags.len ()
+        tag_name_buf = local (/mem/ArrayList 'Shared U8).empty
+        defer tag_name_buf.deinit ()
+        ti = local USize 0
+        while ti < nt.
+            t = mod.getTag (mids/TagId.fromUSize ti)
+            when ti > 0. out.append (U8 ',')
+            tag_name_buf.clear ()
+            tag_name_buf.appendSlice "__tag_"
+            if t.name != tm/invalid_name.
+                tag_name_buf.appendSlice (intn.get t.name)
+            else
+                writeU64Dec @tag_name_buf (U64 ti)
+            is_err_str = isErrorStringPayload mod t.payload_ty
+            out.appendSlice "{\"exportName\":"
+            writeJsonStr out (tag_name_buf.slice ())
+            out.appendSlice ",\"displayName\":"
+            if t.name != tm/invalid_name.
+                writeJsonStr out (intn.get t.name)
+            else if is_err_str.
+                writeJsonStr out "Error"
+            else
+                writeJsonStr out (tag_name_buf.slice ())
+            out.appendSlice ",\"isErrorString\":"
+            out.appendSlice (if is_err_str. "true" else "false")
+            out.append (U8 '}')
+            ti <- ti + 1
+
+    ;; warnings
+    out.appendSlice "],\"diagnostics\":["
+    ds = dlist.items ()
+    first_d = local true
+    di = local USize 0
+    while di < ds.len.
+        dp = dlist.items_buf.getPtr di catch unreachable
+        when dp.severity == .warn.
+            unless first_d. out.append (U8 ',')
+            first_d <- false
+            writeDiagnosticJson cdb dp out
+        di <- di + 1
+    out.appendSlice "]}"
+
+;; Compile, Dump, Hover & SPIR-V Disassembly Implementations
+
+private initPlaygroundDb = fun () -> db/CompilerDb 'Shared
+    with [/mem/ReadWrite 'Shared, /mem/Alloc 'Shared, /ctrl/Err].
+        cdb = local (db/CompilerDb 'Shared).init tgt/target_wasm32
+        unwind defer cdb.deinit ()
+        estd/registerStdlib @cdb
+        cdb
+
+private compileImpl = fun
+    src_text: ptr 'Shared slice U8
+    flags: U32
+-> U32 with [/mem/ReadWrite 'Shared, /mem/Alloc 'Shared, /ctrl/Err].
+    verify_mir = flags band flag_no_verify == 0
+    export_tags = flags band flag_no_export_tags == 0
+    frontend_only = flags band flag_frontend_only != 0
+    safety : tgt/SafetyMode = if flags band flag_unchecked != 0. .unchecked else .safe
+
+    snap_ptr = /mem/create 'Shared HoverSnapshot
+    snap_owned = local true
+    defer when snap_owned.
+        snap_ptr.deinit ()
+        /mem/destroy snap_ptr
+
+    snap_ptr.cdb <- initPlaygroundDb ()
+    snap_ptr.sidx <- (sidx/SemanticIndex 'Shared).empty
+    snap_ptr.sid <- snap_ptr.cdb.addSource "playground.tess" src_text
+    cdb = @snap_ptr.cdb
+    si = @snap_ptr.sidx
+    sid = snap_ptr.sid
+
+    dlist = local (dg/DiagList 'Shared).empty
+    defer dlist.deinit ()
+
+    diag_buf = local (/mem/ArrayList 'Shared U8).empty
+    defer diag_buf.deinit ()
+    meta_buf = local (/mem/ArrayList 'Shared U8).empty
+    defer meta_buf.deinit ()
+
+    ;; Lex + Parse + Reduce
+    parse_ok = local true
+    dg/collectDiags 'Shared (@dlist). fun ().
+        do
+            _ = cdb.getOrParseAst sid
+        where
+            /ctrl/Unwind _ => parse_ok <- false
+    when not parse_ok or dlist.hasErrors ().
+        renderDiagListHuman cdb @dlist "parse" @diag_buf
+        writeErrorMeta cdb @dlist "parse" "parse failed" @meta_buf
+        setResultMove slot_diag diag_buf
+        setResultMove slot_meta meta_buf
+        diag_buf <- (/mem/ArrayList 'Shared U8).empty
+        meta_buf <- (/mem/ArrayList 'Shared U8).empty
+        return U32 1
+
+    ;; Elaborate + Typecheck (populating `SemanticIndex` for cached hover)
+    core_mod = local (irmod/IrModule 'Shared){}
+    has_core = local false
+    defer when has_core. core_mod.deinit ()
+
+    mod_name = cdb.intern "playground"
+    no_deps : opt ptr 'Shared (/mem/ArrayList 'Shared ids/NameId) = null
+    elab_ok = local true
+    runMemoryLoader. fun ().
+        dg/collectDiags 'Shared (@dlist). fun ().
+            do
+                core_mod <- elab/elaborateSourceIndexed 'Shared cdb sid mod_name tm/invalid_name true si false no_deps
+                has_core <- true
+            where
+                /ctrl/Unwind _ => elab_ok <- false
+
+    when not elab_ok or dlist.hasErrors ().
+        renderDiagListHuman cdb @dlist "elaboration" @diag_buf
+        writeErrorMeta cdb @dlist "elaboration" "elaboration failed" @meta_buf
+        setResultMove slot_diag diag_buf
+        setResultMove slot_meta meta_buf
+        diag_buf <- (/mem/ArrayList 'Shared U8).empty
+        meta_buf <- (/mem/ArrayList 'Shared U8).empty
+        storeSnapshot snap_ptr
+        snap_owned <- false
+        return U32 1
+
+    when frontend_only.
+        renderDiagListHuman cdb @dlist "elaboration" @diag_buf
+        meta_buf.appendSlice "{\"ok\":true,\"stage\":\"elaboration\",\"diagnostics\":[]}"
+        setResultMove slot_diag diag_buf
+        setResultMove slot_meta meta_buf
+        diag_buf <- (/mem/ArrayList 'Shared U8).empty
+        meta_buf <- (/mem/ArrayList 'Shared U8).empty
+        storeSnapshot snap_ptr
+        snap_owned <- false
+        return U32 0
+
+    ;; Core IR -> Runtime MIR lowering
+    mir_mod = local (mmod/MirModule 'Shared){}
+    has_mir = local false
+    defer when has_mir. mir_mod.deinit ()
+
+    lower_ok = local true
+    dg/collectDiags 'Shared (@dlist). fun ().
+        do
+            lowered = mlow/lowerModule 'Shared 'Shared cdb @core_mod lctx/LowerOptions{
+                .target = tgt/target_wasm32
+                .safety = safety
+                .include_tests = false
+            }
+            mir_mod <- lowered
+            has_mir <- true
+        where
+            /ctrl/Unwind _ => lower_ok <- false
+
+    when not lower_ok or dlist.hasErrors ().
+        renderDiagListHuman cdb @dlist "lowering" @diag_buf
+        writeErrorMeta cdb @dlist "lowering" "lowering failed" @meta_buf
+        setResultMove slot_diag diag_buf
+        setResultMove slot_meta meta_buf
+        diag_buf <- (/mem/ArrayList 'Shared U8).empty
+        meta_buf <- (/mem/ArrayList 'Shared U8).empty
+        storeSnapshot snap_ptr
+        snap_owned <- false
+        return U32 1
+
+    renderDiagListHuman cdb @dlist "lowering" @diag_buf
+
+    ;; Auto-detect GPU shader entry points or explicit `flag_target_spirv32`
+    has_gpu_stage = local flags band flag_target_spirv32 != 0
+    unless has_gpu_stage.
+        nf = mir_mod.functions.len ()
+        fi = local USize 0
+        while fi < nf.
+            fp = mir_mod.getFuncPtr (mids/FuncId.fromUSize fi)
+            when fp.gpu is val _.
+                has_gpu_stage <- true
+                break
+            fi <- fi + 1
+
+    ;; Optional MIR optimization (non-GPU)
+    mir_opt_level : tgt/OptLevel = if flags band flag_mir_opt_full != 0. .full
+        else if flags band flag_mir_opt_basic != 0. .basic
+        else .none
+
+    when not has_gpu_stage and mir_opt_level != .none.
+        opt_ok = local true
+        do
+            mopt/optimizeModule 'Shared @mir_mod mopt/OptOptions{
+                .level = mir_opt_level
+                .verify_each_pass = false
+            }
+        where
+            /ctrl/Unwind _ => opt_ok <- false
+        unless opt_ok.
+            diag_buf.appendSlice "error: MIR optimization failed\n"
+            writeErrorMeta cdb @dlist "mir-opt" "MIR optimization failed" @meta_buf
+            setResultMove slot_diag diag_buf
+            setResultMove slot_meta meta_buf
+            diag_buf <- (/mem/ArrayList 'Shared U8).empty
+            meta_buf <- (/mem/ArrayList 'Shared U8).empty
+            storeSnapshot snap_ptr
+            snap_owned <- false
+            return U32 1
+
+    ;; MIR Verification
+    when verify_mir.
+        vrep = mver/verifyModule 'Shared @mir_mod
+        unless mver/isOk vrep.
+            diag_buf.appendSlice "error: MIR verification failed: "
+            diag_buf.appendSlice vrep.detail
+            diag_buf.append (U8 '\n')
+            writeErrorMeta cdb @dlist "verify" vrep.detail @meta_buf
+            setResultMove slot_diag diag_buf
+            setResultMove slot_meta meta_buf
+            diag_buf <- (/mem/ArrayList 'Shared U8).empty
+            meta_buf <- (/mem/ArrayList 'Shared U8).empty
+            storeSnapshot snap_ptr
+            snap_owned <- false
+            return U32 1
+
+    ;; SPIR-V 32 codegen path for GPU shaders
+    when has_gpu_stage.
+        mir_mod.target <- tgt/target_spirv32
+        gpu_opt_ok = local true
+        do
+            mopt/optimizeForGpu 'Shared @mir_mod mir_opt_level false
+        where
+            /ctrl/Unwind _ => gpu_opt_ok <- false
+        unless gpu_opt_ok.
+            diag_buf.appendSlice "error: GPU MIR optimization failed\n"
+            writeErrorMeta cdb @dlist "mir-opt" "GPU MIR optimization failed" @meta_buf
+            setResultMove slot_diag diag_buf
+            setResultMove slot_meta meta_buf
+            diag_buf <- (/mem/ArrayList 'Shared U8).empty
+            meta_buf <- (/mem/ArrayList 'Shared U8).empty
+            storeSnapshot snap_ptr
+            snap_owned <- false
+            return U32 1
+
+        grep = vgpu/check 'Shared @mir_mod
+        unless grep.ok.
+            msg = if grep.message.len > 0. grep.message else "module violates GPU shader legality rules"
+            diag_buf.appendSlice "error: "
+            diag_buf.appendSlice msg
+            diag_buf.append (U8 '\n')
+            writeErrorMeta cdb @dlist "gpu-verify" msg @meta_buf
+            setResultMove slot_diag diag_buf
+            setResultMove slot_meta meta_buf
+            diag_buf <- (/mem/ArrayList 'Shared U8).empty
+            meta_buf <- (/mem/ArrayList 'Shared U8).empty
+            storeSnapshot snap_ptr
+            snap_owned <- false
+            return U32 1
+
+        spv_bytes = local (/mem/ArrayList 'Shared U8).empty
+        spv_ok = local true
+        do
+            spv_bytes <- spvem/emitModule 'Shared @mir_mod @cdb.interner spvem/EmitOptions{
+                .emit_debug_names = flags band flag_unchecked == 0
+            }
+        where
+            /ctrl/Unwind _ => spv_ok <- false
+        unless spv_ok.
+            spv_bytes.deinit ()
+            diag_buf.appendSlice "error: SPIR-V codegen failed\n"
+            writeErrorMeta cdb @dlist "codegen" "SPIR-V codegen failed" @meta_buf
+            setResultMove slot_diag diag_buf
+            setResultMove slot_meta meta_buf
+            diag_buf <- (/mem/ArrayList 'Shared U8).empty
+            meta_buf <- (/mem/ArrayList 'Shared U8).empty
+            storeSnapshot snap_ptr
+            snap_owned <- false
+            return U32 1
+
+        spv_text = local (spvdis/disassemble 'Shared (spv_bytes.slice ())) catch (/mem/ArrayList 'Shared U8).empty
+        writeSuccessMeta cdb @mir_mod (spv_bytes.len ()) @dlist export_tags @meta_buf
+
+        setResultMove slot_wasm spv_bytes
+        setResultMove slot_text spv_text
+        setResultMove slot_diag diag_buf
+        setResultMove slot_meta meta_buf
+        diag_buf <- (/mem/ArrayList 'Shared U8).empty
+        meta_buf <- (/mem/ArrayList 'Shared U8).empty
+        storeSnapshot snap_ptr
+        snap_owned <- false
+        return U32 0
+
+    ;; Direct Wasm32 codegen
+    wasm_bytes = local (/mem/ArrayList 'Shared U8).empty
+    wasm_ok = local true
+    do
+        wasm_bytes <- wem/emit 'Shared @mir_mod @cdb.interner wem/EmitOptions{
+            .export_tags = export_tags
+            .optimize = flags band flag_emit_opt != 0
+        }
+    where
+        /ctrl/Unwind _ => wasm_ok <- false
+    unless wasm_ok.
+        wasm_bytes.deinit ()
+        diag_buf.appendSlice "error: Wasm codegen failed\n"
+        writeErrorMeta cdb @dlist "codegen" "Wasm codegen failed" @meta_buf
+        setResultMove slot_diag diag_buf
+        setResultMove slot_meta meta_buf
+        diag_buf <- (/mem/ArrayList 'Shared U8).empty
+        meta_buf <- (/mem/ArrayList 'Shared U8).empty
+        storeSnapshot snap_ptr
+        snap_owned <- false
+        return U32 1
+
+    writeSuccessMeta cdb @mir_mod (wasm_bytes.len ()) @dlist export_tags @meta_buf
+
+    setResultMove slot_wasm wasm_bytes
+    setResultMove slot_diag diag_buf
+    setResultMove slot_meta meta_buf
+    diag_buf <- (/mem/ArrayList 'Shared U8).empty
+    meta_buf <- (/mem/ArrayList 'Shared U8).empty
+    storeSnapshot snap_ptr
+    snap_owned <- false
+    U32 0
+
+private stageName = fun st: DumpStage -> ptr 'Constant slice U8.
+    match st.
+        .tokens => "tokens"
+        .cst => "cst"
+        .ast => "ast"
+        .core => "core"
+        .mir => "mir"
+        .spv => "spv"
+        .abi => "abi"
+
+private dumpImpl = fun
+    src_text: ptr 'Shared slice U8
+    stage: DumpStage
+    flags: U32
+-> U32 with [/mem/ReadWrite 'Shared, /mem/Alloc 'Shared, /ctrl/Err].
+    cdb = local initPlaygroundDb ()
+    defer cdb.deinit ()
+    sid = cdb.addSource "playground.tess" src_text
+    sf = cdb.sourcePtr sid
+
+    dlist = local (dg/DiagList 'Shared).empty
+    defer dlist.deinit ()
+
+    text_buf = local (/mem/ArrayList 'Shared U8).empty
+    defer text_buf.deinit ()
+    diag_buf = local (/mem/ArrayList 'Shared U8).empty
+    defer diag_buf.deinit ()
+    meta_buf = local (/mem/ArrayList 'Shared U8).empty
+    defer meta_buf.deinit ()
+
+    show_trivia = flags band dump_flag_show_trivia != 0
+    show_origin = flags band dump_flag_show_origin != 0
+
+    match stage.
+        .tokens => do
+            stream = local (tk/TokenStream 'Shared){}
+            ok = local true
+            dg/collectDiags 'Shared (@dlist). fun ().
+                do
+                    stream <- lex/scanSource 'Shared sid sf
+                where
+                    /ctrl/Unwind _ => ok <- false
+            defer stream.deinit ()
+            when not ok or dlist.hasErrors ().
+                renderDiagListHuman @cdb @dlist "lex" @diag_buf
+                writeErrorMeta @cdb @dlist "lex" "lex failed" @meta_buf
+                setResultMove slot_diag diag_buf
+                setResultMove slot_meta meta_buf
+                diag_buf <- (/mem/ArrayList 'Shared U8).empty
+                meta_buf <- (/mem/ArrayList 'Shared U8).empty
+                return U32 1
+            tw = /io/arrayListWriter @text_buf
+            tw.runOut 'Dump. fun ().
+                dmp/dumpTokens sf @stream show_trivia show_origin
+        .cst => do
+            stream = local (tk/TokenStream 'Shared){}
+            ok_l = local true
+            dg/collectDiags 'Shared (@dlist). fun ().
+                do
+                    stream <- lex/scanSource 'Shared sid sf
+                where
+                    /ctrl/Unwind _ => ok_l <- false
+            defer stream.deinit ()
+            when not ok_l or dlist.hasErrors ().
+                renderDiagListHuman @cdb @dlist "parse" @diag_buf
+                writeErrorMeta @cdb @dlist "parse" "lex failed" @meta_buf
+                setResultMove slot_diag diag_buf
+                setResultMove slot_meta meta_buf
+                diag_buf <- (/mem/ArrayList 'Shared U8).empty
+                meta_buf <- (/mem/ArrayList 'Shared U8).empty
+                return U32 1
+            cst_tree = local (/tess/text/cst/CstTree 'Shared){}
+            ok_p = local true
+            dg/collectDiags 'Shared (@dlist). fun ().
+                do
+                    cst_tree <- psr/parseTokenStream 'Shared sid sf @stream
+                where
+                    /ctrl/Unwind _ => ok_p <- false
+            defer cst_tree.deinit ()
+            when not ok_p or dlist.hasErrors ().
+                renderDiagListHuman @cdb @dlist "parse" @diag_buf
+                writeErrorMeta @cdb @dlist "parse" "parse failed" @meta_buf
+                setResultMove slot_diag diag_buf
+                setResultMove slot_meta meta_buf
+                diag_buf <- (/mem/ArrayList 'Shared U8).empty
+                meta_buf <- (/mem/ArrayList 'Shared U8).empty
+                return U32 1
+            tw = /io/arrayListWriter @text_buf
+            tw.runOut 'Dump. fun ().
+                dmp/dumpCst sf @stream @cst_tree show_origin
+        .ast | .core | .mir | .spv | .abi => do
+            ast_ok = local true
+            dg/collectDiags 'Shared (@dlist). fun ().
+                do
+                    _ = cdb.getOrParseAst sid
+                where
+                    /ctrl/Unwind _ => ast_ok <- false
+            when not ast_ok or dlist.hasErrors ().
+                renderDiagListHuman @cdb @dlist "parse" @diag_buf
+                writeErrorMeta @cdb @dlist "parse" "parse failed" @meta_buf
+                setResultMove slot_diag diag_buf
+                setResultMove slot_meta meta_buf
+                diag_buf <- (/mem/ArrayList 'Shared U8).empty
+                meta_buf <- (/mem/ArrayList 'Shared U8).empty
+                return U32 1
+
+            if stage == .ast.
+                dg/collectDiags 'Shared (@dlist). fun ().
+                    ast_ptr = cdb.getOrParseAst sid
+                    tw = /io/arrayListWriter @text_buf
+                    tw.runOut 'Dump. fun ().
+                        dmp/dumpAst sf ast_ptr
+            else
+                core_mod = local (irmod/IrModule 'Shared){}
+                has_core = local false
+                defer when has_core. core_mod.deinit ()
+                mod_name = cdb.intern "playground"
+                elab_ok = local true
+                runMemoryLoader. fun ().
+                    dg/collectDiags 'Shared (@dlist). fun ().
+                        do
+                            core_mod <- elab/elaborateSource 'Shared @cdb sid mod_name tm/invalid_name true
+                            has_core <- true
+                        where
+                            /ctrl/Unwind _ => elab_ok <- false
+                when not elab_ok or dlist.hasErrors ().
+                    renderDiagListHuman @cdb @dlist "elaboration" @diag_buf
+                    writeErrorMeta @cdb @dlist "elaboration" "elaboration failed" @meta_buf
+                    setResultMove slot_diag diag_buf
+                    setResultMove slot_meta meta_buf
+                    diag_buf <- (/mem/ArrayList 'Shared U8).empty
+                    meta_buf <- (/mem/ArrayList 'Shared U8).empty
+                    return U32 1
+
+                if stage == .core.
+                    pr/formatModule @cdb.pool @cdb.interner @core_mod @text_buf
+                    text_buf.append (U8 '\n')
+                else
+                    mir_mod = local (mmod/MirModule 'Shared){}
+                    has_mir = local false
+                    defer when has_mir. mir_mod.deinit ()
+                    lower_ok = local true
+                    dg/collectDiags 'Shared (@dlist). fun ().
+                        do
+                            lowered = mlow/lowerModule 'Shared 'Shared @cdb @core_mod lctx/LowerOptions{
+                                .target = tgt/target_wasm32
+                                .safety = .safe
+                                .include_tests = false
+                            }
+                            mir_mod <- lowered
+                            has_mir <- true
+                        where
+                            /ctrl/Unwind _ => lower_ok <- false
+                    when not lower_ok or dlist.hasErrors ().
+                        renderDiagListHuman @cdb @dlist "lowering" @diag_buf
+                        writeErrorMeta @cdb @dlist "lowering" "lowering failed" @meta_buf
+                        setResultMove slot_diag diag_buf
+                        setResultMove slot_meta meta_buf
+                        diag_buf <- (/mem/ArrayList 'Shared U8).empty
+                        meta_buf <- (/mem/ArrayList 'Shared U8).empty
+                        return U32 1
+
+                    renderDiagListHuman @cdb @dlist "lowering" @diag_buf
+
+                    dump_opt_level : tgt/OptLevel = if flags band dump_flag_mir_opt_full != 0. .full
+                        else if flags band dump_flag_mir_opt_basic != 0. .basic
+                        else .none
+
+                    if stage == .spv.
+                        mir_mod.target <- tgt/target_spirv32
+                        gpu_opt_ok = local true
+                        (mopt/optimizeForGpu 'Shared @mir_mod dump_opt_level false) catch do
+                            gpu_opt_ok <- false
+                        unless gpu_opt_ok.
+                            diag_buf.appendSlice "error: GPU MIR optimization failed\n"
+                            writeErrorMeta @cdb @dlist "mir-opt" "GPU MIR optimization failed" @meta_buf
+                            setResultMove slot_diag diag_buf
+                            setResultMove slot_meta meta_buf
+                            diag_buf <- (/mem/ArrayList 'Shared U8).empty
+                            meta_buf <- (/mem/ArrayList 'Shared U8).empty
+                            return U32 1
+
+                        spv_bytes = local (/mem/ArrayList 'Shared U8).empty
+                        spv_ok = local true
+                        (spv_bytes <- spvem/emitModule 'Shared @mir_mod @cdb.interner spvem/EmitOptions{}) catch do
+                            spv_ok <- false
+                        defer spv_bytes.deinit ()
+                        unless spv_ok.
+                            diag_buf.appendSlice "error: SPIR-V codegen failed\n"
+                            writeErrorMeta @cdb @dlist "codegen" "SPIR-V codegen failed" @meta_buf
+                            setResultMove slot_diag diag_buf
+                            setResultMove slot_meta meta_buf
+                            diag_buf <- (/mem/ArrayList 'Shared U8).empty
+                            meta_buf <- (/mem/ArrayList 'Shared U8).empty
+                            return U32 1
+                        spvdis/disassembleInto (spv_bytes.slice ()) @text_buf
+                    else
+                        when dump_opt_level != .none.
+                            opt_ok = local true
+                            (mopt/optimizeModule 'Shared @mir_mod mopt/OptOptions{
+                                .level = dump_opt_level
+                                .verify_each_pass = false
+                            }) catch do
+                                opt_ok <- false
+                            unless opt_ok.
+                                diag_buf.appendSlice "error: MIR optimization failed\n"
+                                writeErrorMeta @cdb @dlist "mir-opt" "MIR optimization failed" @meta_buf
+                                setResultMove slot_diag diag_buf
+                                setResultMove slot_meta meta_buf
+                                diag_buf <- (/mem/ArrayList 'Shared U8).empty
+                                meta_buf <- (/mem/ArrayList 'Shared U8).empty
+                                return U32 1
+
+                        if stage == .abi.
+                            wabim/emitJsonInto 'Shared @mir_mod @cdb.interner wabim/ManifestOptions{
+                                .export_tags = true
+                                .pretty = true
+                            } @text_buf
+                        else
+                            mfmt/formatModule @mir_mod @cdb.interner @text_buf
+
+    meta_buf.appendSlice "{\"ok\":true,\"stage\":"
+    writeJsonStr @meta_buf (stageName stage)
+    meta_buf.appendSlice ",\"diagnostics\":[]}"
+
+    setResultMove slot_text text_buf
+    setResultMove slot_diag diag_buf
+    setResultMove slot_meta meta_buf
+    text_buf <- (/mem/ArrayList 'Shared U8).empty
+    diag_buf <- (/mem/ArrayList 'Shared U8).empty
+    meta_buf <- (/mem/ArrayList 'Shared U8).empty
+    U32 0
+
+private buildHoverSnapshot = fun
+    src_text: ptr 'Shared slice U8
+-> Bool with [/mem/ReadWrite 'Shared, /mem/Alloc 'Shared, /ctrl/Err].
+    snap_ptr = /mem/create 'Shared HoverSnapshot
+    snap_owned = local true
+    defer when snap_owned.
+        snap_ptr.deinit ()
+        /mem/destroy snap_ptr
+
+    snap_ptr.cdb <- initPlaygroundDb ()
+    snap_ptr.sidx <- (sidx/SemanticIndex 'Shared).empty
+    snap_ptr.sid <- snap_ptr.cdb.addSource "playground.tess" src_text
+    cdb = @snap_ptr.cdb
+    si = @snap_ptr.sidx
+    sid = snap_ptr.sid
+
+    dlist = local (dg/DiagList 'Shared).empty
+    defer dlist.deinit ()
+
+    parse_ok = local true
+    dg/collectDiags 'Shared (@dlist). fun ().
+        do
+            _ = cdb.getOrParseAst sid
+        where
+            /ctrl/Unwind _ => parse_ok <- false
+    unless parse_ok. return false
+
+    mod_name = cdb.intern "playground"
+    no_deps : opt ptr 'Shared (/mem/ArrayList 'Shared ids/NameId) = null
+    runMemoryLoader. fun ().
+        dg/collectDiags 'Shared (@dlist). fun ().
+            do
+                cm = local elab/elaborateSourceIndexed 'Shared cdb sid mod_name tm/invalid_name true si true no_deps
+                cm.deinit ()
+            where
+                /ctrl/Unwind _ => ()
+
+    storeSnapshot snap_ptr
+    snap_owned <- false
+    true
+
+private hoverImpl = fun
+    src_text: ptr 'Shared slice U8
+    line: U32
+    col: U32
+-> U32 with [/mem/ReadWrite 'Shared, /mem/Alloc 'Shared, /ctrl/Err].
+    need_rebuild = local true
+    when g_snapshot is val snap.
+        when snap.sid.toUSize () < snap.cdb.sources.len ().
+            sf0 = snap.cdb.sourcePtr snap.sid
+            when /mem/eql (sf0.contentSlice ()) src_text.
+                need_rebuild <- false
+    when need_rebuild.
+        unless buildHoverSnapshot src_text.
+            return U32 0
+
+    snap = g_snapshot orelse return U32 0
+    when snap.sid.toUSize () >= snap.cdb.sources.len (). return U32 0
+    sf = snap.cdb.sourcePtr snap.sid
+    offset = pos/positionToByteOffset (sf.contentSlice ()) pos/Position{ .line = line, .character = col } .utf16
+    hv_opt = sfeat/computeHover 'Shared @snap.cdb snap.sid @snap.sidx (/instr/castWrap U32 offset) .utf16
+    hv_val = hv_opt orelse return U32 0
+    hv = local hv_val
+    defer hv.deinit ()
+
+    meta_buf = local (/mem/ArrayList 'Shared U8).empty
+    defer meta_buf.deinit ()
+    meta_buf.appendSlice "{\"markdown\":"
+    writeJsonStr @meta_buf (hv.contents_markdown.slice ())
+    when hv.range is val r.
+        meta_buf.appendSlice ",\"range\":{\"start\":{\"line\":"
+        writeU64Dec @meta_buf (U64 r.start.line)
+        meta_buf.appendSlice ",\"character\":"
+        writeU64Dec @meta_buf (U64 r.start.character)
+        meta_buf.appendSlice "},\"end\":{\"line\":"
+        writeU64Dec @meta_buf (U64 r.end.line)
+        meta_buf.appendSlice ",\"character\":"
+        writeU64Dec @meta_buf (U64 r.end.character)
+        meta_buf.appendSlice "}}"
+    meta_buf.append (U8 '}')
+
+    setResultMove slot_meta meta_buf
+    meta_buf <- (/mem/ArrayList 'Shared U8).empty
+    U32 0
+
+;; Exported Playground Wasm ABI
+
+public tess_alloc = fun len: USize -> USize with [/mem/ReadWrite 'Shared].
+    when len == 0. return USize 0
+    match (@g_alloc).allocRaw len 16.
+        val sl => /unsafe/eraseAction. /refl/bitCast USize sl.ptr
+        null => USize 0
+
+public tess_free = fun p: USize, len: USize -> () with [/mem/ReadWrite 'Shared].
+    when p == 0 or len == 0. return ()
+    sl = /unsafe/eraseAction. do
+        raw: ptr 'Shared buffer U8 = /refl/bitCast p
+        raw[0 ..< len]
+    (@g_alloc).freeRaw sl 16
+
+public tess_reset = fun () -> () with [/mem/ReadWrite 'Shared].
+    (@g_alloc).run. fun ().
+        clearResults ()
+
+public tess_result_ptr = fun slot: U32 -> USize with [/mem/ReadWrite 'Shared].
+    when USize slot >= num_slots. return USize 0
+    sl = g_slots[USize slot].buf.slice ()
+    when sl.len == 0. return USize 0
+    /unsafe/eraseAction. /refl/bitCast USize sl.ptr
+
+public tess_result_len = fun slot: U32 -> USize with [/mem/ReadWrite 'Shared].
+    when USize slot >= num_slots. return USize 0
+    g_slots[USize slot].buf.len ()
+
+public tess_compile = fun src_ptr: USize, src_len: USize, flags: U32 -> U32 with [/mem/ReadWrite 'Shared].
+    (@g_alloc).run. fun ().
+        clearResults ()
+        src_text = inputSlice src_ptr src_len
+        compileImpl src_text flags catch do
+            writeInternalError "compile" "internal compiler error"
+            U32 2
+
+public tess_dump = fun src_ptr: USize, src_len: USize, stage_raw: U32, flags: U32 -> U32 with [/mem/ReadWrite 'Shared].
+    (@g_alloc).run. fun ().
+        clearResults ()
+        src_text = inputSlice src_ptr src_len
+        stage : DumpStage = match stage_raw.
+            0 => .tokens
+            1 => .cst
+            2 => .ast
+            3 => .core
+            4 => .mir
+            5 => .spv
+            6 => .abi
+            _ => do
+                writeInternalError "dump" "invalid dump stage"
+                return U32 2
+        dumpImpl src_text stage flags catch do
+            writeInternalError "dump" "internal dump error"
+            U32 2
+
+public tess_hover = fun src_ptr: USize, src_len: USize, line: U32, col: U32 -> U32 with [/mem/ReadWrite 'Shared].
+    (@g_alloc).run. fun ().
+        clearResults ()
+        src_text = inputSlice src_ptr src_len
+        hoverImpl src_text line col catch do
+            writeInternalError "hover" "internal hover error"
+            U32 2
+
+public tess_disasm_spv = fun spv_ptr: USize, spv_len: USize -> U32 with [/mem/ReadWrite 'Shared].
+    (@g_alloc).run. fun ().
+        clearResults ()
+        when spv_ptr == 0 or spv_len == 0. return U32 1
+        spv_bytes = inputSlice spv_ptr spv_len
+        do
+            txt = local spvdis/disassemble 'Shared spv_bytes
+            setResultMove slot_text txt
+            U32 0
+        where
+            /ctrl/Unwind _ => do
+                writeInternalError "disasm_spv" "SPIR-V disassembly failed"
+                U32 1

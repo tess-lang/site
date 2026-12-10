@@ -1,0 +1,3 @@
+name = "tess-lang-dev"
+compatibility_date = "2026-12-06"
+pages_build_output_dir = "tess-out/site"

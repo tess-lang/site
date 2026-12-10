@@ -1,0 +1,51 @@
+;;; Embedded Tess standard library (`std/*.tess`) for `tess.wasm`.
+
+db = /tess/core/db
+
+private std_ctrl: ptr 'Constant slice U8 = /comptime/embedFile "../../tess/std/ctrl.tess"
+private std_mem: ptr 'Constant slice U8 = /comptime/embedFile "../../tess/std/mem.tess"
+private std_math: ptr 'Constant slice U8 = /comptime/embedFile "../../tess/std/math.tess"
+private std_bits: ptr 'Constant slice U8 = /comptime/embedFile "../../tess/std/bits.tess"
+private std_hash: ptr 'Constant slice U8 = /comptime/embedFile "../../tess/std/hash.tess"
+private std_ops: ptr 'Constant slice U8 = /comptime/embedFile "../../tess/std/ops.tess"
+private std_refl: ptr 'Constant slice U8 = /comptime/embedFile "../../tess/std/refl.tess"
+private std_c: ptr 'Constant slice U8 = /comptime/embedFile "../../tess/std/c.tess"
+private std_gpu: ptr 'Constant slice U8 = /comptime/embedFile "../../tess/std/gpu.tess"
+private std_str: ptr 'Constant slice U8 = /comptime/embedFile "../../tess/std/str.tess"
+private std_io: ptr 'Constant slice U8 = /comptime/embedFile "../../tess/std/io.tess"
+private std_fs: ptr 'Constant slice U8 = /comptime/embedFile "../../tess/std/fs.tess"
+private std_time: ptr 'Constant slice U8 = /comptime/embedFile "../../tess/std/time.tess"
+private std_json: ptr 'Constant slice U8 = /comptime/embedFile "../../tess/std/json.tess"
+private std_process: ptr 'Constant slice U8 = /comptime/embedFile "../../tess/std/process.tess"
+private std_host: ptr 'Constant slice U8 = /comptime/embedFile "../../tess/std/host.tess"
+private std_build: ptr 'Constant slice U8 = /comptime/embedFile "../../tess/std/build.tess"
+private std_testing: ptr 'Constant slice U8 = /comptime/embedFile "../../tess/std/testing.tess"
+private std_thread: ptr 'Constant slice U8 = /comptime/embedFile "../../tess/std/thread.tess"
+private std_async: ptr 'Constant slice U8 = /comptime/embedFile "../../tess/std/async.tess"
+private std_unicode: ptr 'Constant slice U8 = /comptime/embedFile "../../tess/std/unicode.tess"
+
+;;; Register all 21 embedded `std/*.tess` modules into `CompilerDb.virtual_modules`.
+public registerStdlib = fun cdb: ptr $Rdb (db/CompilerDb $Rd) -> ()
+    with [/mem/ReadWrite Rdb, /mem/ReadWrite Rd, /mem/Alloc Rd, /ctrl/Err].
+        cdb.registerVirtualModule "/ctrl" std_ctrl
+        cdb.registerVirtualModule "/mem" std_mem
+        cdb.registerVirtualModule "/math" std_math
+        cdb.registerVirtualModule "/bits" std_bits
+        cdb.registerVirtualModule "/hash" std_hash
+        cdb.registerVirtualModule "/ops" std_ops
+        cdb.registerVirtualModule "/refl" std_refl
+        cdb.registerVirtualModule "/c" std_c
+        cdb.registerVirtualModule "/gpu" std_gpu
+        cdb.registerVirtualModule "/str" std_str
+        cdb.registerVirtualModule "/io" std_io
+        cdb.registerVirtualModule "/fs" std_fs
+        cdb.registerVirtualModule "/time" std_time
+        cdb.registerVirtualModule "/json" std_json
+        cdb.registerVirtualModule "/process" std_process
+        cdb.registerVirtualModule "/host" std_host
+        cdb.registerVirtualModule "/build" std_build
+        cdb.registerVirtualModule "/testing" std_testing
+        cdb.registerVirtualModule "/thread" std_thread
+        cdb.registerVirtualModule "/async" std_async
+        cdb.registerVirtualModule "/unicode" std_unicode
+        ()

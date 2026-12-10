@@ -1,0 +1,1373 @@
+;;; Unified tess-lang.dev site & Playground builder
+
+private OwnedStr = fun R: Region -> Type. /mem/ArrayList R U8
+
+private ExampleSpec = struct {
+    .id: ptr 'Constant slice U8
+    .title: ptr 'Constant slice U8
+    .rel_path: ptr 'Constant slice U8
+}
+
+private playground_examples : array 17 ExampleSpec = [
+    { .id = "hello", .title = "Hello World (hello.tess)", .rel_path = "../tess/examples/basics/hello.tess" }
+    { .id = "fibonacci", .title = "Fibonacci & Loops (fibonacci.tess)", .rel_path = "../tess/examples/basics/fibonacci.tess" }
+    { .id = "streams", .title = "I/O Streams & Interfaces (streams.tess)", .rel_path = "../tess/examples/basics/streams.tess" }
+    { .id = "strings", .title = "Strings, Parsing & Formatting (strings.tess)", .rel_path = "../tess/examples/basics/strings.tess" }
+    { .id = "containers", .title = "Memory, Slices & Containers (containers.tess)", .rel_path = "../tess/examples/basics/containers.tess" }
+    { .id = "math", .title = "Math, Bits & Limits (math.tess)", .rel_path = "../tess/examples/basics/math.tess" }
+    { .id = "results", .title = "Results & Testing (results.tess)", .rel_path = "../tess/examples/basics/results.tess" }
+    { .id = "patterns", .title = "Patterns & Extractors (patterns.tess)", .rel_path = "../tess/examples/basics/patterns.tess" }
+    { .id = "interface", .title = "Interfaces & Instances (interface.tess)", .rel_path = "../tess/examples/basics/interface.tess" }
+    { .id = "effects", .title = "Error Handling & Wasm EH (error_handling.tess)", .rel_path = "../tess/examples/effects/error_handling.tess" }
+    { .id = "user_effects", .title = "User-Defined Effects (user_effects.tess)", .rel_path = "../tess/examples/effects/user_effects.tess" }
+    { .id = "generators", .title = "Generators & WasmFX (generators.tess)", .rel_path = "../tess/examples/effects/generators.tess" }
+    { .id = "variadics", .title = "Variadics & Comptime (variadics.tess)", .rel_path = "../tess/examples/basics/variadics.tess" }
+    { .id = "varray", .title = "Custom VArray & Virtual Memory (varray.tess)", .rel_path = "../tess/examples/basics/varray.tess" }
+    { .id = "shader_sdf", .title = "GPU Shader: 3D SDF Raymarch (sdf_raymarch.tess)", .rel_path = "../tess/examples/shaders/sdf_raymarch.tess" }
+    { .id = "shader_noise", .title = "GPU Shader: Procedural Waves (procedural_noise.tess)", .rel_path = "../tess/examples/shaders/procedural_noise.tess" }
+    { .id = "shader_compute", .title = "GPU Shader: Compute Interference (compute_particles.tess)", .rel_path = "../tess/examples/shaders/compute_particles.tess" }
+]
+
+private playground_js_assets : array 6 (ptr 'Constant slice U8) = [
+    "app.js"
+    "tess-runtime.js"
+    "wasm2wat.js"
+    "shader-runner.js"
+    "naga-bridge.js"
+    "opt-bridge.js"
+]
+
+private required_wasm_exports : array 10 (ptr 'Constant slice U8) = [
+    "memory"
+    "tess_alloc"
+    "tess_free"
+    "tess_reset"
+    "tess_result_ptr"
+    "tess_result_len"
+    "tess_compile"
+    "tess_dump"
+    "tess_hover"
+    "tess_disasm_spv"
+]
+
+private readUleb128 = fun bytes: ptr $Rb slice U8, pos: ptr $Rp USize -> opt U32
+    with [/mem/Read Rb, /mem/ReadWrite Rp].
+        res = local U32 0
+        shift = local U32 0
+        while true.
+            p : USize = pos.*
+            when p >= bytes.len or shift >= 35. return null
+            b = bytes[p]
+            pos.* <- p + 1
+            res <- res bor ((U32 (b band 0x7f)) bshl shift)
+            when b band 0x80 == 0. return res
+            shift <- shift + 7
+        null
+
+;;; Pure-Tess freestanding Wasm32 binary validator (0 imports + all 10 required exports).
+public validateFreestandingWasm = fun R: Region, wasm_path: ptr $Rp slice U8 -> ()
+    with [/mem/Read Rp, /mem/ReadWrite R, /mem/Alloc R, /fs/FsRead R, /host/Interop, /ctrl/Err].
+        bytes = /fs/readFile R wasm_path
+        defer when bytes.len > 0. /mem/free bytes
+        when bytes.len < 8 or bytes[0] != 0x00 or bytes[1] != 0x61 or bytes[2] != 0x73 or bytes[3] != 0x6d or bytes[4] != 0x01 or bytes[5] != 0x00 or bytes[6] != 0x00 or bytes[7] != 0x00.
+            /ctrl/fail 'InvalidWasm "tess.wasm has invalid Wasm binary magic/version"
+
+        found_exports = local [false] ** 10
+        export_count = local U32 0
+        pos = local USize 8
+        while pos < bytes.len.
+            sec_id = bytes[pos]
+            pos <- pos + 1
+            sec_sz = readUleb128 bytes @pos orelse /ctrl/fail 'InvalidWasm "truncated Wasm section size"
+            sec_end = pos + USize sec_sz
+            when sec_end > bytes.len.
+                /ctrl/fail 'InvalidWasm "Wasm section extends past EOF"
+
+            if sec_id == 2.
+                imp_pos = local pos
+                imp_cnt = readUleb128 bytes @imp_pos orelse /ctrl/fail 'InvalidWasm "malformed Wasm import section"
+                when imp_cnt != 0.
+                    /ctrl/fail 'InvalidWasm "tess.wasm must have zero imports"
+            else when sec_id == 7.
+                epos = local pos
+                ecnt = readUleb128 bytes @epos orelse /ctrl/fail 'InvalidWasm "malformed Wasm export section"
+                export_count <- ecnt
+                ei = local U32 0
+                while ei < ecnt.
+                    nlen = readUleb128 bytes @epos orelse /ctrl/fail 'InvalidWasm "malformed Wasm export name length"
+                    when epos + USize nlen + 1 > sec_end.
+                        /ctrl/fail 'InvalidWasm "Wasm export name out of bounds"
+                    ename = bytes[epos ..< (epos + USize nlen)]
+                    epos <- epos + USize nlen + 1
+                    readUleb128 bytes @epos orelse /ctrl/fail 'InvalidWasm "malformed Wasm export index"
+                    ri = local USize 0
+                    while ri < 10.
+                        when /str/eql ename required_wasm_exports[ri].
+                            found_exports[ri] <- true
+                        ri <- ri + 1
+                    ei <- ei + 1
+            pos <- sec_end
+
+        ri2 = local USize 0
+        while ri2 < 10.
+            unless found_exports[ri2].
+                /io/stderr.writeAll "FAIL: tess.wasm missing required export: "
+                /io/stderr.writeAll required_wasm_exports[ri2]
+                /io/stderr.writeAll "\n"
+                /ctrl/fail 'InvalidWasm "tess.wasm missing required export"
+            ri2 <- ri2 + 1
+
+        /io/stdout.writeAll "PASS: freestanding tess.wasm validated (0 imports, "
+        /io/stdout.writeUInt (U64 export_count)
+        /io/stdout.writeAll " exports, "
+        /io/stdout.writeUInt (U64 bytes.len)
+        /io/stdout.writeAll " bytes)\n"
+
+public generateExamplesJs = fun ctx: ptr $R (/build/BuildCtx R), out_path: ptr $Ro slice U8 -> ()
+    with [/mem/Read Ro, ...(/build/NativeBuildEffects R)].
+        out = local (OwnedStr R).empty
+        defer out.deinit ()
+
+        now_ms = /instr/castWrap U64 (/host/clockWallNs () / 1_000_000)
+        latest_ms = local now_ms
+        i0 = local USize 0
+        while i0 < 17.
+            sp = local ctx.path playground_examples[i0].rel_path
+            defer sp.deinit ()
+            st = /fs/stat R (sp.slice ())
+            mt_ms = if st.mtime_ns > 0. /instr/castWrap U64 (st.mtime_ns / 1_000_000) else U64 0
+            when mt_ms > latest_ms. latest_ms <- mt_ms
+            i0 <- i0 + 1
+
+        out.appendSlice "// auto-generated by `tess build` - do not edit.\n"
+        out.appendSlice "export const EXAMPLES_TIMESTAMP = "
+        ntmp = local [U8 0] ** 32
+        nsl = (/str/formatUInt ntmp[0 ..< 32] latest_ms) catch unreachable
+        out.appendSlice nsl
+        out.appendSlice ";\nexport const EXAMPLES = [\n"
+
+        i = local USize 0
+        while i < 17.
+            ex = playground_examples[i]
+            sp = local ctx.path ex.rel_path
+            defer sp.deinit ()
+            code = /fs/readFile R (sp.slice ())
+            defer when code.len > 0. /mem/free code
+            out.appendSlice "  {\n    \"id\": "
+            /json/writeStringBuf @out ex.id
+            out.appendSlice ",\n    \"title\": "
+            /json/writeStringBuf @out ex.title
+            out.appendSlice ",\n    \"code\": "
+            /json/writeStringBuf @out code
+            out.appendSlice "\n  }"
+            when i + 1 < 17. out.append (U8 ',')
+            out.append (U8 '\n')
+            i <- i + 1
+
+        out.appendSlice "];\n"
+        _ = ctx.writeFileIfChanged out_path (out.slice ())
+
+private ensureMarkdownDeps = fun ctx: ptr $R (/build/BuildCtx R) -> () with (/build/NativeBuildEffects R).
+    pkg_dir = local ctx.path "node_modules/markdown-it"
+    defer pkg_dir.deinit ()
+    when /fs/exists R (pkg_dir.slice ()). return
+    ctx.log "Installing site Markdown renderer dependencies (`npm ci`)"
+    cmd = local (/process/Command R).init "npm"
+    defer cmd.deinit ()
+    cmd.setCwd (ctx.rootDir ())
+    lock_p = local ctx.path "package-lock.json"
+    defer lock_p.deinit ()
+    if /fs/exists R (lock_p.slice ()).
+        cmd.arg "ci"
+    else
+        cmd.arg "install"
+    cmd.arg "--no-audit"
+    cmd.arg "--no-fund"
+    ctx.runChecked @cmd "failed to install site Node dependencies"
+
+private runMarkdownRenderer = fun
+    ctx: ptr $R (/build/BuildCtx R)
+    toc_depth: USize
+    pg_dir: ptr $Rpg slice U8
+    file1: ptr $Rp1 slice U8
+    file2: ptr $Rp2 slice U8
+-> OwnedStr R with [/mem/Read Rpg, /mem/Read Rp1, /mem/Read Rp2, ...(/build/NativeBuildEffects R)].
+    ensureMarkdownDeps ctx
+    script = local ctx.path "build/render-markdown.mjs"
+    defer script.deinit ()
+    cmd = local (/process/Command R).init "node"
+    defer cmd.deinit ()
+    cmd.setCwd (ctx.rootDir ())
+    cmd.arg (script.slice ())
+    when toc_depth > 0.
+        cmd.arg "--toc-depth"
+        ntmp = local [U8 0] ** 32
+        nsl = (/str/formatUInt ntmp[0 ..< 32] (U64 toc_depth)) catch unreachable
+        cmd.arg nsl
+    when pg_dir.len > 0.
+        cmd.arg "--playground-dir"
+        cmd.arg pg_dir
+    cmd.arg file1
+    when file2.len > 0.
+        cmd.arg file2
+    cap = local cmd.runCaptureExt ()
+    defer cap.deinit ()
+    when cap.exit_code != 0.
+        when cap.stderr.len > 0.
+            /io/stderr.writeAll cap.stderr
+        /ctrl/fail 'MarkdownFailed "build/render-markdown.mjs failed"
+    out = local (OwnedStr R).empty
+    out.appendSlice cap.stdout
+    out
+
+private copyFileIfChanged = fun ctx: ptr $R (/build/BuildCtx R), src: ptr $Rs slice U8, dst: ptr $Rd slice U8 -> Bool
+    with [/mem/Read Rs, /mem/Read Rd, ...(/build/NativeBuildEffects R)].
+        data = /fs/readFile R src
+        defer when data.len > 0. /mem/free data
+        ctx.writeFileIfChanged dst data
+
+private findAndCopySidecar = fun ctx: ptr $R (/build/BuildCtx R), sidecars_root: ptr $Rs slice U8, pg_dst_dir: ptr $Rd slice U8, name: ptr $Rn slice U8 -> ()
+    with [/mem/Read Rs, /mem/Read Rd, /mem/Read Rn, ...(/build/NativeBuildEffects R)].
+        s_root = /fs/pathJoin R sidecars_root name
+        defer when s_root.len > 0. /mem/free s_root
+        sub_pg = /fs/pathJoin R sidecars_root "playground"
+        defer when sub_pg.len > 0. /mem/free sub_pg
+        s_pg = /fs/pathJoin R sub_pg name
+        defer when s_pg.len > 0. /mem/free s_pg
+        dst = /fs/pathJoin R pg_dst_dir name
+        defer when dst.len > 0. /mem/free dst
+        if /fs/exists R s_root.
+            _ = copyFileIfChanged ctx s_root dst
+        else when /fs/exists R s_pg.
+            _ = copyFileIfChanged ctx s_pg dst
+
+private resolveSiteDir = fun ctx: ptr $R (/build/BuildCtx R) -> OwnedStr R with (/build/NativeBuildEffects R).
+    default_site_dir = local ctx.outPath "site"
+    defer default_site_dir.deinit ()
+    ctx.optionOr "site-dir" (default_site_dir.slice ())
+
+private buildWasmInternal = fun ctx: ptr $R (/build/BuildCtx R), default_no_wasm_opt: Bool -> () with (/build/NativeBuildEffects R).
+    mode = ctx.mode ()
+    site_dir = local resolveSiteDir ctx
+    defer site_dir.deinit ()
+    pg_dir = /fs/pathJoin R (site_dir.slice ()) "playground"
+    defer when pg_dir.len > 0. /mem/free pg_dir
+    /fs/mkdir R (site_dir.slice ())
+    /fs/mkdir R pg_dir
+
+    out_wasm_default = /fs/pathJoin R pg_dir "tess.wasm"
+    defer when out_wasm_default.len > 0. /mem/free out_wasm_default
+    out_wasm = local ctx.optionOr "out" out_wasm_default
+    defer out_wasm.deinit ()
+
+    ;; Compile tess.wasm using site/package.tess (`src/embed_std.tess` embeds `../tess/std/*.tess` via `/comptime/embedFile`)
+    ctx.log "Building self-hosted Playground tess.wasm"
+    man_path = local ctx.path "package.tess"
+    defer man_path.deinit ()
+    std_path = local ctx.path "../tess/std"
+    defer std_path.deinit ()
+
+    cmd = local ctx.tessCmd ()
+    defer cmd.deinit ()
+    cmd.arg "build"
+    cmd.arg "--no-build-script"
+    cmd.arg "--mode"
+    cmd.arg mode
+    cmd.arg "--manifest"
+    cmd.arg (man_path.slice ())
+    cmd.arg "--stdlib-root"
+    cmd.arg (std_path.slice ())
+
+    if ctx.option "wasm-opt" is val wlvl.
+        if /str/eql wlvl "none".
+            cmd.arg "--no-wasm-opt"
+        else
+            wf = local (OwnedStr R).empty
+            defer wf.deinit ()
+            wf.appendSlice "--wasm-opt="
+            wf.appendSlice wlvl
+            cmd.arg (wf.slice ())
+    else if ctx.optionBool "no-wasm-opt" default_no_wasm_opt.
+        cmd.arg "--no-wasm-opt"
+    else when not /str/eql mode "debug" and ctx.hasTool "wasm-opt".
+        cmd.arg "--wasm-opt=Oz"
+
+    cmd.arg "-o"
+    cmd.arg (out_wasm.slice ())
+    ctx.runChecked @cmd "failed to build Playground tess.wasm"
+
+    unless /str/eql (out_wasm.slice ()) out_wasm_default.
+        _ = copyFileIfChanged ctx (out_wasm.slice ()) out_wasm_default
+
+    ;; Validate freestanding tess.wasm in pure Tess (0 imports + 10 required exports)
+    validateFreestandingWasm R (out_wasm.slice ())
+
+public buildWasm = fun ctx: ptr $R (/build/BuildCtx R) -> () with (/build/NativeBuildEffects R).
+    buildWasmInternal ctx false
+
+private buildPlaygroundSidecarsAndJs = fun ctx: ptr $R (/build/BuildCtx R), pg_dir: ptr $Rp slice U8, regen_examples: Bool -> ()
+    with [/mem/Read Rp, ...(/build/NativeBuildEffects R)].
+        /fs/mkdir R pg_dir
+
+        when regen_examples.
+            ctx.log "Generating playground examples.js"
+            ex_js = /fs/pathJoin R pg_dir "examples.js"
+            defer when ex_js.len > 0. /mem/free ex_js
+            generateExamplesJs ctx ex_js
+
+        ;; Copy playground JS runtime modules
+        pg_src_dir = local ctx.path "playground"
+        defer pg_src_dir.deinit ()
+        ai = local USize 0
+        while ai < 6.
+            sf = /fs/pathJoin R (pg_src_dir.slice ()) playground_js_assets[ai]
+            defer when sf.len > 0. /mem/free sf
+            df = /fs/pathJoin R pg_dir playground_js_assets[ai]
+            defer when df.len > 0. /mem/free df
+            when /fs/exists R sf.
+                _ = copyFileIfChanged ctx sf df
+            ai <- ai + 1
+
+        ;; Build or copy naga.wasm + optional optimizer sidecars
+        naga_built = local ctx.path "deps/naga-wasm/target/wasm32-unknown-unknown/release/naga_wasm.wasm"
+        defer naga_built.deinit ()
+        naga_rs = local ctx.path "deps/naga-wasm/src/lib.rs"
+        defer naga_rs.deinit ()
+        naga_toml = local ctx.path "deps/naga-wasm/Cargo.toml"
+        defer naga_toml.deinit ()
+        naga_ins = local [naga_rs.slice (), naga_toml.slice ()]
+        when ctx.isStaleOne (naga_built.slice ()) naga_ins[0 ..< 2] and ctx.hasTool "cargo".
+            ncmd = local (/process/Command R).init "cargo"
+            defer ncmd.deinit ()
+            ncmd.arg "build"
+            ncmd.arg "--release"
+            ncmd.arg "--target"
+            ncmd.arg "wasm32-unknown-unknown"
+            ncmd.arg "--manifest-path"
+            ncmd.arg (naga_toml.slice ())
+            ctx.runChecked @ncmd "failed to build deps/naga-wasm (wasm32-unknown-unknown)"
+
+        default_sidecars = local ctx.path "deps/opt-sidecars"
+        defer default_sidecars.deinit ()
+        sidecars_env = (/host/envGet "OPT_SIDECARS_DIR") catch ""
+        sidecars_root = local (OwnedStr R).empty
+        defer sidecars_root.deinit ()
+        if sidecars_env.len > 0.
+            sidecars_root.appendSlice sidecars_env
+        else
+            sidecars_root.appendSlice (default_sidecars.slice ())
+
+        naga_dst = /fs/pathJoin R pg_dir "naga.wasm"
+        defer when naga_dst.len > 0. /mem/free naga_dst
+        if /fs/exists R (naga_built.slice ()).
+            _ = copyFileIfChanged ctx (naga_built.slice ()) naga_dst
+        else
+            findAndCopySidecar ctx (sidecars_root.slice ()) pg_dir "naga.wasm"
+            unless /fs/exists R naga_dst.
+                /ctrl/fail 'MissingNagaWasm "naga.wasm not found (install Rust wasm32-unknown-unknown target or set OPT_SIDECARS_DIR)"
+
+        sidecar_names = local ["wasm-opt.wasm", "spirv-opt.wasm"]
+        sci = local USize 0
+        while sci < 2.
+            findAndCopySidecar ctx (sidecars_root.slice ()) pg_dir sidecar_names[sci]
+            sci <- sci + 1
+
+private replaceAll = fun R: Region, input: ptr $Rs slice U8, from_s: ptr $Rf slice U8, to_s: ptr $Rt slice U8 -> OwnedStr R
+    with [/mem/Read Rs, /mem/Read Rf, /mem/Read Rt, /mem/ReadWrite R, /mem/Alloc R, /ctrl/Err].
+        out = local (OwnedStr R).empty
+        when from_s.len == 0.
+            out.appendSlice input
+            return out
+        pos = local USize 0
+        while pos <= input.len.
+            if /str/indexOf input[pos ..< input.len] from_s is val rel.
+                out.appendSlice input[pos ..< (pos + rel)]
+                out.appendSlice to_s
+                pos <- pos + rel + from_s.len
+            else
+                out.appendSlice input[pos ..< input.len]
+                break
+        out
+
+private resolveLicensePath = fun ctx: ptr $R (/build/BuildCtx R) -> OwnedStr R with (/build/NativeBuildEffects R).
+    lic_local = local ctx.path "LICENSE"
+    defer lic_local.deinit ()
+    out = local (OwnedStr R).empty
+    if /fs/exists R (lic_local.slice ()).
+        out.appendSlice (lic_local.slice ())
+    else
+        lic_up = local ctx.path "../tess/LICENSE"
+        defer lic_up.deinit ()
+        out.appendSlice (lic_up.slice ())
+    out
+
+private appendHtmlEscaped = fun out: ptr $Ro (OwnedStr $R), text: ptr $Rs slice U8 -> ()
+    with [/mem/ReadWrite Ro, /mem/Read Rs, /mem/ReadWrite R, /mem/Alloc R, /ctrl/Err].
+        i = local USize 0
+        while i < text.len.
+            b = text[i]
+            if b == U8 '&'. out.appendSlice "&amp;"
+            else if b == U8 '<'. out.appendSlice "&lt;"
+            else if b == U8 '>'. out.appendSlice "&gt;"
+            else out.append b
+            i <- i + 1
+
+private appendSiteHeadAndHeader = fun
+    ctx: ptr $R (/build/BuildCtx R)
+    out: ptr $Ro (OwnedStr R)
+    title: ptr $Rt slice U8
+    root: ptr $Rr slice U8
+    active_nav: ptr $Ra slice U8
+    extra_css: ptr $Rc slice U8
+    body_class: ptr $Rb slice U8
+-> () with [
+    /mem/ReadWrite Ro
+    /mem/Read Rt
+    /mem/Read Rr
+    /mem/Read Ra
+    /mem/Read Rc
+    /mem/Read Rb
+    ...(/build/NativeBuildEffects R)
+].
+    tpl_p = local ctx.path "web/header.html"
+    defer tpl_p.deinit ()
+    raw = /fs/readFile R (tpl_p.slice ())
+    defer when raw.len > 0. /mem/free raw
+
+    hdr = local (OwnedStr R).empty
+    defer hdr.deinit ()
+    hdr.appendSlice raw
+
+    extra_tag = local (OwnedStr R).empty
+    defer extra_tag.deinit ()
+    when extra_css.len > 0.
+        extra_tag.appendSlice "    <link rel=\"stylesheet\" href=\""
+        extra_tag.appendSlice root
+        extra_tag.appendSlice extra_css
+        extra_tag.appendSlice "\" />\n"
+
+    body_attr = local (OwnedStr R).empty
+    defer body_attr.deinit ()
+    when body_class.len > 0.
+        body_attr.appendSlice " class=\""
+        body_attr.appendSlice body_class
+        body_attr.appendSlice "\""
+
+    nav_wt_cls = if /str/eql active_nav "walkthrough". "nav-link active" else "nav-link"
+    nav_ref_cls = if /str/eql active_nav "reference". "nav-link active" else "nav-link"
+    nav_std_cls = if /str/eql active_nav "std". "nav-link active" else "nav-link"
+    nav_spec_cls = if /str/eql active_nav "spec". "nav-link active" else "nav-link"
+    nav_pg_cls = if /str/eql active_nav "playground". "nav-link active" else "nav-link"
+
+    replaceInPlace @hdr "{{TITLE}}" title
+    replaceInPlace @hdr "{{EXTRA_CSS}}" (extra_tag.slice ())
+    replaceInPlace @hdr "{{BODY_CLASS}}" (body_attr.slice ())
+    replaceInPlace @hdr "{{ROOT}}" root
+    replaceInPlace @hdr "{{NAV_WALKTHROUGH}}" nav_wt_cls
+    replaceInPlace @hdr "{{NAV_REFERENCE}}" nav_ref_cls
+    replaceInPlace @hdr "{{NAV_STD}}" nav_std_cls
+    replaceInPlace @hdr "{{NAV_SPEC}}" nav_spec_cls
+    replaceInPlace @hdr "{{NAV_PLAYGROUND}}" nav_pg_cls
+
+    out.appendSlice (hdr.slice ())
+
+private appendSiteFooter = fun ctx: ptr $R (/build/BuildCtx R), out: ptr $Ro (OwnedStr R), root: ptr $Rr slice U8
+-> () with [/mem/ReadWrite Ro, /mem/Read Rr, ...(/build/NativeBuildEffects R)].
+    tpl_p = local ctx.path "web/footer.html"
+    defer tpl_p.deinit ()
+    raw = /fs/readFile R (tpl_p.slice ())
+    defer when raw.len > 0. /mem/free raw
+
+    ftr = local replaceAll R raw "{{ROOT}}" root
+    defer ftr.deinit ()
+    out.appendSlice (ftr.slice ())
+
+private replaceInPlace = fun s: ptr $Rp (OwnedStr $R), from_s: ptr $Rf slice U8, to_s: ptr $Rt slice U8 -> ()
+    with [/mem/Read Rf, /mem/Read Rt, /mem/ReadWrite Rp, /mem/ReadWrite R, /mem/Alloc R, /ctrl/Err].
+        next = local replaceAll R (s.slice ()) from_s to_s
+        defer next.deinit ()
+        s.clear ()
+        s.appendSlice (next.slice ())
+
+private renderMarkdownPage = fun
+    ctx: ptr $R (/build/BuildCtx R)
+    out_path: ptr R slice U8
+    pg_dir: ptr R slice U8
+    title: ptr 'Constant slice U8
+    root: ptr 'Constant slice U8
+    active_nav: ptr 'Constant slice U8
+    md_rel_path: ptr 'Constant slice U8
+-> () with (/build/NativeBuildEffects R).
+    src_p = local ctx.path md_rel_path
+    defer src_p.deinit ()
+    body_html = local runMarkdownRenderer ctx 0 pg_dir (src_p.slice ()) ""
+    defer body_html.deinit ()
+
+    out = local (OwnedStr R).empty
+    defer out.deinit ()
+    appendSiteHeadAndHeader ctx @out title root active_nav "assets/site.css" ""
+    out.appendSlice "<div class=\"page-scroll\">\n"
+    out.appendSlice "<main class=\"home-main doc-content\">\n"
+    out.appendSlice (body_html.slice ())
+    out.appendSlice "</main>\n"
+    out.appendSlice "</div>\n"
+    appendSiteFooter ctx @out root
+    _ = ctx.writeFileIfChanged out_path (out.slice ())
+
+private renderDocPage = fun
+    ctx: ptr $R (/build/BuildCtx R)
+    out_path: ptr R slice U8
+    pg_dir: ptr R slice U8
+    title: ptr 'Constant slice U8
+    root: ptr 'Constant slice U8
+    active_nav: ptr 'Constant slice U8
+    toc_label: ptr 'Constant slice U8
+    toc_depth: USize
+    md_rel_path: ptr 'Constant slice U8
+-> () with (/build/NativeBuildEffects R).
+    src_p = local ctx.path md_rel_path
+    defer src_p.deinit ()
+    raw_md = local runMarkdownRenderer ctx toc_depth pg_dir (src_p.slice ()) ""
+    defer raw_md.deinit ()
+    raw_sl = raw_md.slice ()
+    sep = /str/indexOfByte raw_sl (U8 0) orelse /ctrl/fail 'MarkdownFailed "missing TOC separator from render-markdown.mjs"
+
+    body_html = local (OwnedStr R).empty
+    defer body_html.deinit ()
+    body_html.appendSlice raw_sl[0 ..< sep]
+    replaceInPlace @body_html "https://tess-lang.dev/playground/" (if /str/eql active_nav "spec" or /str/eql active_nav "build-guide". "../../playground/" else "../playground/")
+    if /str/eql active_nav "walkthrough".
+        replaceInPlace @body_html "href=\"reference.md\"" "href=\"../docs/\""
+        replaceInPlace @body_html "href=\"spec.md\"" "href=\"../docs/spec/\""
+        replaceInPlace @body_html "href=\"build-guide.md\"" "href=\"../docs/build-guide/\""
+        replaceInPlace @body_html "href=\"std/index.md\"" "href=\"../docs/std/\""
+    else if /str/eql active_nav "reference".
+        replaceInPlace @body_html "href=\"walkthrough.md\"" "href=\"../walkthrough/\""
+        replaceInPlace @body_html "href=\"spec.md\"" "href=\"./spec/\""
+        replaceInPlace @body_html "href=\"build-guide.md\"" "href=\"./build-guide/\""
+        replaceInPlace @body_html "href=\"std/index.md\"" "href=\"./std/\""
+    else if /str/eql active_nav "build-guide".
+        replaceInPlace @body_html "href=\"walkthrough.md\"" "href=\"../../walkthrough/\""
+        replaceInPlace @body_html "href=\"reference.md\"" "href=\"../\""
+        replaceInPlace @body_html "href=\"spec.md\"" "href=\"../spec/\""
+        replaceInPlace @body_html "href=\"std/build.md\"" "href=\"../std/build/\""
+        replaceInPlace @body_html "href=\"std/index.md\"" "href=\"../std/\""
+    else when /str/eql active_nav "spec".
+        replaceInPlace @body_html "href=\"walkthrough.md\"" "href=\"../../walkthrough/\""
+        replaceInPlace @body_html "href=\"reference.md\"" "href=\"../\""
+        replaceInPlace @body_html "href=\"build-guide.md\"" "href=\"../build-guide/\""
+        replaceInPlace @body_html "href=\"std/index.md\"" "href=\"../std/\""
+
+    toc_html = local (OwnedStr R).empty
+    defer toc_html.deinit ()
+    toc_html.appendSlice raw_sl[(sep + 1) ..< raw_sl.len]
+
+    out = local (OwnedStr R).empty
+    defer out.deinit ()
+    appendSiteHeadAndHeader ctx @out title root active_nav "assets/site.css" ""
+
+    out.appendSlice "<div class=\"page-scroll\">\n"
+    out.appendSlice "<div class=\"docs-shell\">\n"
+    out.appendSlice "    <div class=\"mobile-toc-bar\">\n"
+    out.appendSlice "        <button id=\"toc-toggle\" class=\"toc-toggle\" type=\"button\" aria-expanded=\"false\">Contents</button>\n"
+    out.appendSlice "    </div>\n"
+    out.appendSlice "    <aside id=\"docs-sidebar\" class=\"docs-sidebar\" aria-label=\"Table of contents\">\n"
+    out.appendSlice "        <div class=\"docs-sidebar-title\">"
+    out.appendSlice toc_label
+    out.appendSlice "</div>\n"
+    out.appendSlice (toc_html.slice ())
+    out.appendSlice "    </aside>\n"
+    out.appendSlice "    <main class=\"doc-content\">\n"
+    out.appendSlice (body_html.slice ())
+    out.appendSlice "    </main>\n"
+    out.appendSlice "</div>\n"
+    out.appendSlice "</div>\n"
+
+    appendSiteFooter ctx @out root
+    _ = ctx.writeFileIfChanged out_path (out.slice ())
+
+private rewriteStdMdLinks = fun html: ptr $Rp (OwnedStr $R), is_index: Bool -> ()
+    with [/mem/ReadWrite Rp, /mem/ReadWrite R, /mem/Alloc R, /ctrl/Err].
+        src = html.slice ()
+        out = local (OwnedStr R).empty
+        defer out.deinit ()
+        pos = local USize 0
+        while pos < src.len.
+            if /str/indexOf src[pos ..< src.len] "href=\"" is val rel.
+                href_start = pos + rel + 6
+                out.appendSlice src[pos ..< href_start]
+                if /str/indexOfByte src[href_start ..< src.len] (U8 '"') is val qrel.
+                    target = src[href_start ..< (href_start + qrel)]
+                    is_ext = (/str/startsWith target "http://"
+                        or /str/startsWith target "https://"
+                        or /str/startsWith target "mailto:"
+                        or /str/startsWith target "#")
+                    if is_ext.
+                        out.appendSlice target
+                    else do
+                        ;; Split optional `#frag`
+                        hash_pos = /str/indexOfByte target (U8 '#') orelse target.len
+                        path_part = target[0 ..< hash_pos]
+                        frag_part = target[hash_pos ..< target.len]
+                        if /str/endsWith path_part ".md".
+                            stem = path_part[0 ..< (path_part.len - 3)]
+                            if /str/eql stem "index".
+                                out.appendSlice (if is_index. "./" else "../")
+                            else do
+                                unless is_index. out.appendSlice "../"
+                                out.appendSlice stem
+                                out.append (U8 '/')
+                            out.appendSlice frag_part
+                        else
+                            out.appendSlice target
+                    out.append (U8 '"')
+                    pos <- href_start + qrel + 1
+                else
+                    out.appendSlice src[href_start ..< src.len]
+                    break
+            else
+                out.appendSlice src[pos ..< src.len]
+                break
+        html.clear ()
+        html.appendSlice (out.slice ())
+
+private renderStdDocPages = fun ctx: ptr $R (/build/BuildCtx R), docs_dir: ptr $Rd slice U8 -> ()
+    with [/mem/Read Rd, ...(/build/NativeBuildEffects R)].
+        std_src_dir = local ctx.path "../docs/std"
+        defer std_src_dir.deinit ()
+        unless /fs/exists R (std_src_dir.slice ()). return
+
+        std_out_dir = /fs/pathJoin R docs_dir "std"
+        defer when std_out_dir.len > 0. /mem/free std_out_dir
+        /fs/mkdir R std_out_dir
+
+        md_files = local (/mem/ArrayList R (OwnedStr R)).empty
+        defer deinitOwnedList @md_files
+        ctx.collectFilesWithExt (std_src_dir.slice ()) ".md" @md_files
+
+        sl = md_files.slice ()
+        i = local USize 0
+        while i < sl.len.
+            fp = sl[i].slice ()
+            base = /fs/pathBasename fp
+            when /str/endsWith base ".md".
+                stem = base[0 ..< (base.len - 3)]
+                is_index = /str/eql stem "index"
+                toc_depth : USize = if is_index. 2 else 3
+                raw_md = local runMarkdownRenderer ctx toc_depth "" fp ""
+                defer raw_md.deinit ()
+                raw_sl = raw_md.slice ()
+                sep = /str/indexOfByte raw_sl (U8 0) orelse /ctrl/fail 'MarkdownFailed "missing TOC separator from render-markdown.mjs (std)"
+
+                body_html = local (OwnedStr R).empty
+                defer body_html.deinit ()
+                body_html.appendSlice raw_sl[0 ..< sep]
+                ;; Keep generated API signature blocks compact and chrome-free while preserving syntax highlighting
+                replaceInPlace @body_html "<code data-lang=\"tess\">" "<code data-lang=\"tess\" data-noplay=\"true\">"
+                rewriteStdMdLinks @body_html is_index
+
+                toc_html = local (OwnedStr R).empty
+                defer toc_html.deinit ()
+                toc_html.appendSlice raw_sl[(sep + 1) ..< raw_sl.len]
+
+                title = local (OwnedStr R).empty
+                defer title.deinit ()
+                if is_index.
+                    title.appendSlice "Standard Library · Tess"
+                else do
+                    unless /str/eql stem "prelude". title.append (U8 '/')
+                    title.appendSlice stem
+                    title.appendSlice " · Standard Library · Tess"
+
+                root = if is_index. "../../" else "../../../"
+
+                out = local (OwnedStr R).empty
+                defer out.deinit ()
+                appendSiteHeadAndHeader ctx @out (title.slice ()) root "std" "assets/site.css" ""
+
+                out.appendSlice "<div class=\"page-scroll\">\n"
+                out.appendSlice "<div class=\"docs-shell\">\n"
+                out.appendSlice "    <div class=\"mobile-toc-bar\">\n"
+                out.appendSlice "        <button id=\"toc-toggle\" class=\"toc-toggle\" type=\"button\" aria-expanded=\"false\">Contents</button>\n"
+                out.appendSlice "    </div>\n"
+                out.appendSlice "    <aside id=\"docs-sidebar\" class=\"docs-sidebar\" aria-label=\"Table of contents\">\n"
+                out.appendSlice "        <div class=\"docs-sidebar-title\">"
+                if is_index.
+                    out.appendSlice "Standard Library"
+                else do
+                    unless /str/eql stem "prelude". out.append (U8 '/')
+                    out.appendSlice stem
+                out.appendSlice "</div>\n"
+                unless is_index.
+                    out.appendSlice "        <ul class=\"toc-list\" style=\"margin-bottom:0.75rem\"><li class=\"toc-item toc-h2\"><a href=\"../\">← All Stdlib Modules</a></li></ul>\n"
+                out.appendSlice (toc_html.slice ())
+                out.appendSlice "    </aside>\n"
+                out.appendSlice "    <main class=\"doc-content\">\n"
+                out.appendSlice (body_html.slice ())
+                out.appendSlice "    </main>\n"
+                out.appendSlice "</div>\n"
+                out.appendSlice "</div>\n"
+
+                appendSiteFooter ctx @out root
+
+                if is_index.
+                    out_p = /fs/pathJoin R std_out_dir "index.html"
+                    defer when out_p.len > 0. /mem/free out_p
+                    _ = ctx.writeFileIfChanged out_p (out.slice ())
+                else do
+                    sub_dir = /fs/pathJoin R std_out_dir stem
+                    defer when sub_dir.len > 0. /mem/free sub_dir
+                    /fs/mkdir R sub_dir
+                    out_p = /fs/pathJoin R sub_dir "index.html"
+                    defer when out_p.len > 0. /mem/free out_p
+                    _ = ctx.writeFileIfChanged out_p (out.slice ())
+            i <- i + 1
+
+private renderPlaygroundPage = fun ctx: ptr $R (/build/BuildCtx R), pg_dir: ptr $Rp slice U8 -> ()
+    with [/mem/Read Rp, ...(/build/NativeBuildEffects R)].
+        ctrl_p = local ctx.path "playground/controls.md"
+        defer ctrl_p.deinit ()
+        help_html = local runMarkdownRenderer ctx 0 "" (ctrl_p.slice ()) ""
+        defer help_html.deinit ()
+
+        body_p = local ctx.path "playground/body.html"
+        defer body_p.deinit ()
+        body_raw = /fs/readFile R (body_p.slice ())
+        defer when body_raw.len > 0. /mem/free body_raw
+
+        body = local replaceAll R body_raw "<!--HELP_HTML-->" (help_html.slice ())
+        defer body.deinit ()
+
+        out = local (OwnedStr R).empty
+        defer out.deinit ()
+        appendSiteHeadAndHeader ctx @out "Playground · Tess" "../" "playground" "assets/playground.css" "page-playground"
+        out.appendSlice (body.slice ())
+        out.appendSlice "</body>\n</html>\n"
+
+        out_p = /fs/pathJoin R pg_dir "index.html"
+        defer when out_p.len > 0. /mem/free out_p
+        _ = ctx.writeFileIfChanged out_p (out.slice ())
+
+private buildSitePagesAndAssets = fun ctx: ptr $R (/build/BuildCtx R), regen_examples: Bool -> () with (/build/NativeBuildEffects R).
+    site_dir = local resolveSiteDir ctx
+    defer site_dir.deinit ()
+
+    ctx.log "Generating tess-lang.dev static site"
+    /fs/mkdir R (site_dir.slice ())
+
+    assets_dir = /fs/pathJoin R (site_dir.slice ()) "assets"
+    defer when assets_dir.len > 0. /mem/free assets_dir
+    /fs/mkdir R assets_dir
+
+    wt_dir = /fs/pathJoin R (site_dir.slice ()) "walkthrough"
+    defer when wt_dir.len > 0. /mem/free wt_dir
+    /fs/mkdir R wt_dir
+
+    docs_dir = /fs/pathJoin R (site_dir.slice ()) "docs"
+    defer when docs_dir.len > 0. /mem/free docs_dir
+    /fs/mkdir R docs_dir
+
+    spec_dir = /fs/pathJoin R docs_dir "spec"
+    defer when spec_dir.len > 0. /mem/free spec_dir
+    /fs/mkdir R spec_dir
+
+    bg_dir = /fs/pathJoin R docs_dir "build-guide"
+    defer when bg_dir.len > 0. /mem/free bg_dir
+    /fs/mkdir R bg_dir
+
+    pg_dir = /fs/pathJoin R (site_dir.slice ()) "playground"
+    defer when pg_dir.len > 0. /mem/free pg_dir
+    /fs/mkdir R pg_dir
+
+    ;; Copy shared CSS & JS assets into <site_dir>/assets/
+    base_css_src = local ctx.path "web/base.css"
+    defer base_css_src.deinit ()
+    base_css_dst = /fs/pathJoin R assets_dir "base.css"
+    defer when base_css_dst.len > 0. /mem/free base_css_dst
+    _ = copyFileIfChanged ctx (base_css_src.slice ()) base_css_dst
+
+    web_css_src = local ctx.path "web/site.css"
+    defer web_css_src.deinit ()
+    web_css_dst = /fs/pathJoin R assets_dir "site.css"
+    defer when web_css_dst.len > 0. /mem/free web_css_dst
+    _ = copyFileIfChanged ctx (web_css_src.slice ()) web_css_dst
+
+    pg_css_src = local ctx.path "playground/playground.css"
+    defer pg_css_src.deinit ()
+    pg_css_dst = /fs/pathJoin R assets_dir "playground.css"
+    defer when pg_css_dst.len > 0. /mem/free pg_css_dst
+    _ = copyFileIfChanged ctx (pg_css_src.slice ()) pg_css_dst
+
+    hl_js_src = local ctx.path "web/highlight.js"
+    defer hl_js_src.deinit ()
+    hl_js_dst = /fs/pathJoin R assets_dir "highlight.js"
+    defer when hl_js_dst.len > 0. /mem/free hl_js_dst
+    _ = copyFileIfChanged ctx (hl_js_src.slice ()) hl_js_dst
+
+    web_js_src = local ctx.path "web/site.js"
+    defer web_js_src.deinit ()
+    web_js_dst = /fs/pathJoin R assets_dir "site.js"
+    defer when web_js_dst.len > 0. /mem/free web_js_dst
+    _ = copyFileIfChanged ctx (web_js_src.slice ()) web_js_dst
+
+    ;; Stage playground JS/Wasm sidecars first so Markdown rendering can pre-evaluate `output`/`preview` fences
+    buildPlaygroundSidecarsAndJs ctx pg_dir regen_examples
+
+    ;; Render landing page (`/`) and AI usage page (`/ai-usage/`)
+    land_html_p = /fs/pathJoin R (site_dir.slice ()) "index.html"
+    defer when land_html_p.len > 0. /mem/free land_html_p
+    renderMarkdownPage ctx land_html_p pg_dir "Tess" "./" "home" "web/landing.md"
+
+    ai_dir = /fs/pathJoin R (site_dir.slice ()) "ai-usage"
+    defer when ai_dir.len > 0. /mem/free ai_dir
+    /fs/mkdir R ai_dir
+    ai_html_p = /fs/pathJoin R ai_dir "index.html"
+    defer when ai_html_p.len > 0. /mem/free ai_html_p
+    renderMarkdownPage ctx ai_html_p pg_dir "AI Usage · Tess" "../" "ai-usage" "web/ai-usage.md"
+
+    ;; Render Walkthrough, Quick Reference, Specification, Build Guide, and Playground pages
+    wt_html_p = /fs/pathJoin R wt_dir "index.html"
+    defer when wt_html_p.len > 0. /mem/free wt_html_p
+    renderDocPage ctx wt_html_p pg_dir "Walkthrough · Tess" "../" "walkthrough" "Walkthrough" 2 "../docs/walkthrough.md"
+
+    ref_html_p = /fs/pathJoin R docs_dir "index.html"
+    defer when ref_html_p.len > 0. /mem/free ref_html_p
+    renderDocPage ctx ref_html_p pg_dir "Quick Reference · Tess" "../" "reference" "Quick Reference" 3 "../docs/reference.md"
+
+    spec_html_p = /fs/pathJoin R spec_dir "index.html"
+    defer when spec_html_p.len > 0. /mem/free spec_html_p
+    renderDocPage ctx spec_html_p pg_dir "Specification · Tess" "../../" "spec" "Specification" 3 "../docs/spec.md"
+
+    bg_html_p = /fs/pathJoin R bg_dir "index.html"
+    defer when bg_html_p.len > 0. /mem/free bg_html_p
+    renderDocPage ctx bg_html_p pg_dir "Build Guide · Tess" "../../" "build-guide" "Build Guide" 3 "../docs/build-guide.md"
+
+    renderStdDocPages ctx docs_dir
+
+    renderPlaygroundPage ctx pg_dir
+
+    ;; Copy raw LICENSE, configure inline text/plain headers, and render viewable `/license/` page
+    lic_src = local resolveLicensePath ctx
+    defer lic_src.deinit ()
+    when /fs/exists R (lic_src.slice ()).
+        lic_dst = /fs/pathJoin R (site_dir.slice ()) "LICENSE"
+        defer when lic_dst.len > 0. /mem/free lic_dst
+        _ = copyFileIfChanged ctx (lic_src.slice ()) lic_dst
+
+        headers_dst = /fs/pathJoin R (site_dir.slice ()) "_headers"
+        defer when headers_dst.len > 0. /mem/free headers_dst
+        _ = ctx.writeFileIfChanged headers_dst "/LICENSE\n  Content-Type: text/plain; charset=utf-8\n\n/install.sh\n  Content-Type: text/plain; charset=utf-8\n\n/install.ps1\n  Content-Type: text/plain; charset=utf-8\n"
+
+        lic_dir = /fs/pathJoin R (site_dir.slice ()) "license"
+        defer when lic_dir.len > 0. /mem/free lic_dir
+        /fs/mkdir R lic_dir
+
+        lic_raw = /fs/readFile R (lic_src.slice ())
+        defer when lic_raw.len > 0. /mem/free lic_raw
+
+        lic_out = local (OwnedStr R).empty
+        defer lic_out.deinit ()
+        appendSiteHeadAndHeader ctx @lic_out "License · Tess" "../" "license" "assets/site.css" ""
+        lic_out.appendSlice "<div class=\"page-scroll\">\n"
+        lic_out.appendSlice "<main class=\"home-main doc-content\">\n"
+        lic_out.appendSlice "<h1>License</h1>\n"
+        lic_out.appendSlice "<pre class=\"doc-code doc-code-plain\"><code>"
+        appendHtmlEscaped @lic_out (/str/trimEnd lic_raw)
+        lic_out.appendSlice "</code></pre>\n"
+        lic_out.appendSlice "</main>\n"
+        lic_out.appendSlice "</div>\n"
+        appendSiteFooter ctx @lic_out "../"
+
+        lic_html_p = /fs/pathJoin R lic_dir "index.html"
+        defer when lic_html_p.len > 0. /mem/free lic_html_p
+        _ = ctx.writeFileIfChanged lic_html_p (lic_out.slice ())
+
+    ;; Copy `tessup` installer scripts (`install.sh`, `install.ps1`) to site root
+    inst_sh_src = local ctx.path "../tessup/scripts/install.sh"
+    defer inst_sh_src.deinit ()
+    unless /fs/exists R (inst_sh_src.slice ()).
+        /ctrl/fail 'MissingInstaller "missing ../tessup/scripts/install.sh (check out the tessup repository beside site/)"
+    inst_sh_dst = /fs/pathJoin R (site_dir.slice ()) "install.sh"
+    defer when inst_sh_dst.len > 0. /mem/free inst_sh_dst
+    _ = copyFileIfChanged ctx (inst_sh_src.slice ()) inst_sh_dst
+
+    inst_ps1_src = local ctx.path "../tessup/scripts/install.ps1"
+    defer inst_ps1_src.deinit ()
+    unless /fs/exists R (inst_ps1_src.slice ()).
+        /ctrl/fail 'MissingInstaller "missing ../tessup/scripts/install.ps1 (check out the tessup repository beside site/)"
+    inst_ps1_dst = /fs/pathJoin R (site_dir.slice ()) "install.ps1"
+    defer when inst_ps1_dst.len > 0. /mem/free inst_ps1_dst
+    _ = copyFileIfChanged ctx (inst_ps1_src.slice ()) inst_ps1_dst
+
+public buildSite = fun ctx: ptr $R (/build/BuildCtx R) -> () with (/build/NativeBuildEffects R).
+    unless ctx.optionBool "skip-wasm" false.
+        buildWasmInternal ctx false
+    buildSitePagesAndAssets ctx true
+
+public testSite = fun ctx: ptr $R (/build/BuildCtx R) -> () with (/build/NativeBuildEffects R).
+    ensureMarkdownDeps ctx
+    md_test = local ctx.path "test/markdown.test.mjs"
+    defer md_test.deinit ()
+
+    ctx.log "Running site/test/markdown.test.mjs"
+    mcmd = local (/process/Command R).init "node"
+    defer mcmd.deinit ()
+    mcmd.setCwd (ctx.rootDir ())
+    mcmd.arg "--test"
+    mcmd.arg (md_test.slice ())
+    ctx.runChecked @mcmd "site/test/markdown.test.mjs failed"
+
+    site_dir = local resolveSiteDir ctx
+    defer site_dir.deinit ()
+
+    smoke_js = local ctx.path "test/smoke.mjs"
+    defer smoke_js.deinit ()
+    host_rt = local ctx.path "../tess/host/js/tess-runtime.mjs"
+    defer host_rt.deinit ()
+
+    ctx.log "Running site/test/smoke.mjs"
+    cmd = local (/process/Command R).init "node"
+    defer cmd.deinit ()
+    cmd.arg (smoke_js.slice ())
+    cmd.arg (site_dir.slice ())
+    cmd.arg (host_rt.slice ())
+    ctx.runChecked @cmd "site/test/smoke.mjs failed"
+    /io/stdout.println "PASS: site/test/smoke.mjs succeeded"
+
+private gitRev = fun ctx: ptr $R (/build/BuildCtx R), short: Bool -> OwnedStr R with (/build/NativeBuildEffects R).
+    tess_dir = local ctx.path "../tess"
+    defer tess_dir.deinit ()
+    cmd = local (/process/Command R).init "git"
+    defer cmd.deinit ()
+    cmd.arg "-C"
+    cmd.arg (tess_dir.slice ())
+    cmd.arg "rev-parse"
+    when short. cmd.arg "--short"
+    cmd.arg "HEAD"
+    cap = local cmd.runCaptureExt ()
+    defer cap.deinit ()
+    out = local (OwnedStr R).empty
+    if cap.exit_code == 0 and cap.stdout.len > 0.
+        out.appendSlice (/str/trim cap.stdout)
+    else
+        out.appendSlice "unknown"
+    out
+
+public publishSite = fun ctx: ptr $R (/build/BuildCtx R) -> () with (/build/NativeBuildEffects R).
+    do_build = not ctx.optionBool "no-build" false
+    when do_build.
+        buildSite ctx
+        testSite ctx
+
+    src_dir = local resolveSiteDir ctx
+    defer src_dir.deinit ()
+
+    ;; Stage the built static site into a temporary output directory inside `./site/tess-out/`
+    deploy_base = local ctx.outPath "wrangler-deploy-"
+    defer deploy_base.deinit ()
+    deploy_dir = local (OwnedStr R).empty
+    keep_deploy = local false
+    defer do
+        unless keep_deploy.
+            _ = /fs/removeTree R (deploy_dir.slice ()) catch false
+        deploy_dir.deinit ()
+    deploy_dir.appendSlice (deploy_base.slice ())
+    ntmp = local [U8 0] ** 32
+    nsl = (/str/formatUInt ntmp[0 ..< 32] (/instr/castWrap U64 (/host/clockNow ()))) catch unreachable
+    deploy_dir.appendSlice nsl
+    /fs/mkdir R (deploy_dir.slice ())
+    /fs/copyDirRecursive R (src_dir.slice ()) (deploy_dir.slice ())
+
+    when not ctx.optionBool "push" true or ctx.optionBool "dry-run" false.
+        keep_deploy <- true
+        /io/stdout.writeAll "Dry run complete (staged in "
+        /io/stdout.writeAll (deploy_dir.slice ())
+        /io/stdout.println "; skipped `npx wrangler pages deploy`)."
+        return
+
+    rev_short = local gitRev ctx true
+    defer rev_short.deinit ()
+    rev_full = local gitRev ctx false
+    defer rev_full.deinit ()
+    msg = local (OwnedStr R).empty
+    defer msg.deinit ()
+    if ctx.option "message" is val m.
+        msg.appendSlice m
+    else
+        msg.appendSlice "Update tess-lang.dev site from upstream ("
+        msg.appendSlice (rev_short.slice ())
+        msg.appendSlice ")"
+
+    ctx.log "Deploying tess-lang.dev static site via `npx wrangler pages deploy`"
+    cmd = local (/process/Command R).init "npx"
+    defer cmd.deinit ()
+    cmd.setCwd (ctx.rootDir ())
+    cmd.arg "wrangler"
+    cmd.arg "pages"
+    cmd.arg "deploy"
+    cmd.arg (deploy_dir.slice ())
+    when ctx.option "project-name" is val proj.
+        cmd.arg "--project-name"
+        cmd.arg proj
+    when ctx.option "branch" is val br.
+        cmd.arg "--branch"
+        cmd.arg br
+    unless /str/eql (rev_full.slice ()) "unknown".
+        cmd.arg "--commit-hash"
+        cmd.arg (rev_full.slice ())
+    cmd.arg "--commit-message"
+    cmd.arg (msg.slice ())
+    ctx.runChecked @cmd "npx wrangler pages deploy failed"
+    /io/stdout.println "Published site via Cloudflare Wrangler Pages."
+
+private deinitOwnedList = fun list: ptr $Rl (/mem/ArrayList $R (OwnedStr R)) -> ()
+    with [/mem/ReadWrite Rl, /mem/ReadWrite R, /mem/Alloc R].
+        sl = list.slice ()
+        i = local USize 0
+        while i < sl.len.
+            sl[i].deinit ()
+            i <- i + 1
+        list.deinit ()
+
+private mixFileStat = fun h: U64, path: ptr $Rp slice U8 -> U64
+    with [/mem/Read Rp, /fs/FsRead $R].
+        cur = local h
+        i = local USize 0
+        while i < path.len.
+            cur <- /hash/fnvMixByte cur path[i]
+            i <- i + 1
+        cur <- /hash/fnvMixByte cur 0
+        st_opt : opt /fs/FileStat = (/fs/stat R path) catch null
+        match st_opt.
+            val st => do
+                cur <- /hash/fnvMixU64 cur (/instr/castWrap U64 st.mtime_ns)
+                cur <- /hash/fnvMixU64 cur st.size
+            null => do
+                cur <- /hash/fnvMixU64 cur 0
+                cur <- /hash/fnvMixU64 cur 0
+        cur
+
+private mixDirStats = fun
+    ctx: ptr $R (/build/BuildCtx R)
+    h: U64
+    dir: ptr $Rd slice U8
+    ext: ptr $Re slice U8
+    skip_basename: ptr $Rs slice U8
+-> U64 with [/mem/Read Rd, /mem/Read Re, /mem/Read Rs, ...(/build/NativeBuildEffects R)].
+    files = local (/mem/ArrayList R (OwnedStr R)).empty
+    defer deinitOwnedList @files
+    ctx.collectFilesWithExt dir ext @files
+    cur = local h
+    sl = files.slice ()
+    i = local USize 0
+    while i < sl.len.
+        fp = sl[i].slice ()
+        skip = skip_basename.len > 0 and /str/eql (/fs/pathBasename fp) skip_basename
+        unless skip.
+            cur <- mixFileStat cur fp
+        i <- i + 1
+    cur
+
+private ServeStamps = struct {
+    .web: U64 = 0
+    .docs: U64 = 0
+    .examples: U64 = 0
+    .pg_static: U64 = 0
+    .wasm: U64 = 0
+    .build_scripts: U64 = 0
+}
+
+private snapshotServeStamps = fun ctx: ptr $R (/build/BuildCtx R) -> ServeStamps with (/build/NativeBuildEffects R).
+    ;; Static site web assets + LICENSE
+    h_web = local /hash/fnv_offset
+    web_dir = local ctx.path "web"
+    defer web_dir.deinit ()
+    h_web <- mixDirStats ctx h_web (web_dir.slice ()) "" ""
+    lic_p = local resolveLicensePath ctx
+    defer lic_p.deinit ()
+    h_web <- mixFileStat h_web (lic_p.slice ())
+    inst_sh_p = local ctx.path "../tessup/scripts/install.sh"
+    defer inst_sh_p.deinit ()
+    h_web <- mixFileStat h_web (inst_sh_p.slice ())
+    inst_ps1_p = local ctx.path "../tessup/scripts/install.ps1"
+    defer inst_ps1_p.deinit ()
+    h_web <- mixFileStat h_web (inst_ps1_p.slice ())
+
+    ;; Documentation markdown inputs
+    h_docs = local /hash/fnv_offset
+    wt_p = local ctx.path "../docs/walkthrough.md"
+    defer wt_p.deinit ()
+    ref_p = local ctx.path "../docs/reference.md"
+    defer ref_p.deinit ()
+    spec_p = local ctx.path "../docs/spec.md"
+    defer spec_p.deinit ()
+    bg_p = local ctx.path "../docs/build-guide.md"
+    defer bg_p.deinit ()
+    ctrl_p = local ctx.path "playground/controls.md"
+    defer ctrl_p.deinit ()
+    h_docs <- mixFileStat h_docs (wt_p.slice ())
+    h_docs <- mixFileStat h_docs (ref_p.slice ())
+    h_docs <- mixFileStat h_docs (spec_p.slice ())
+    h_docs <- mixFileStat h_docs (bg_p.slice ())
+    h_docs <- mixFileStat h_docs (ctrl_p.slice ())
+    std_docs_dir = local ctx.path "../docs/std"
+    defer std_docs_dir.deinit ()
+    when /fs/exists R (std_docs_dir.slice ()).
+        h_docs <- mixDirStats ctx h_docs (std_docs_dir.slice ()) ".md" ""
+
+    ;; Playground examples
+    h_ex = local /hash/fnv_offset
+    ei = local USize 0
+    while ei < 17.
+        ep = local ctx.path playground_examples[ei].rel_path
+        defer ep.deinit ()
+        h_ex <- mixFileStat h_ex (ep.slice ())
+        ei <- ei + 1
+
+    ;; Static playground frontend + naga-wasm sidecar inputs
+    h_pg = local /hash/fnv_offset
+    pg_dir = local ctx.path "playground"
+    defer pg_dir.deinit ()
+    h_pg <- mixDirStats ctx h_pg (pg_dir.slice ()) "" "controls.md"
+    naga_rs = local ctx.path "deps/naga-wasm/src/lib.rs"
+    defer naga_rs.deinit ()
+    naga_toml = local ctx.path "deps/naga-wasm/Cargo.toml"
+    defer naga_toml.deinit ()
+    h_pg <- mixFileStat h_pg (naga_rs.slice ())
+    h_pg <- mixFileStat h_pg (naga_toml.slice ())
+
+    ;; Self-hosted tess.wasm inputs (site/src, tess/std, tess/src)
+    h_wasm = local /hash/fnv_offset
+    man_p = local ctx.path "package.tess"
+    defer man_p.deinit ()
+    h_wasm <- mixFileStat h_wasm (man_p.slice ())
+    site_src = local ctx.path "src"
+    defer site_src.deinit ()
+    h_wasm <- mixDirStats ctx h_wasm (site_src.slice ()) ".tess" ""
+    std_dir = local ctx.path "../tess/std"
+    defer std_dir.deinit ()
+    h_wasm <- mixDirStats ctx h_wasm (std_dir.slice ()) ".tess" ""
+    tess_src = local ctx.path "../tess/src"
+    defer tess_src.deinit ()
+    h_wasm <- mixDirStats ctx h_wasm (tess_src.slice ()) ".tess" ""
+
+    ;; Site build scripts (`build/*` + `package.json`)
+    h_bld = local /hash/fnv_offset
+    bld_dir = local ctx.path "build"
+    defer bld_dir.deinit ()
+    h_bld <- mixDirStats ctx h_bld (bld_dir.slice ()) "" ""
+    pkg_json = local ctx.path "package.json"
+    defer pkg_json.deinit ()
+    h_bld <- mixFileStat h_bld (pkg_json.slice ())
+
+    ServeStamps{
+        .web = h_web
+        .docs = h_docs
+        .examples = h_ex
+        .pg_static = h_pg
+        .wasm = h_wasm
+        .build_scripts = h_bld
+    }
+
+private dirNewerThan = fun
+    ctx: ptr $R (/build/BuildCtx R)
+    out_mtime: I128
+    dir: ptr $Rd slice U8
+    ext: ptr $Re slice U8
+    skip_basename: ptr $Rs slice U8
+-> Bool with [/mem/Read Rd, /mem/Read Re, /mem/Read Rs, ...(/build/NativeBuildEffects R)].
+    files = local (/mem/ArrayList R (OwnedStr R)).empty
+    defer deinitOwnedList @files
+    ctx.collectFilesWithExt dir ext @files
+    sl = files.slice ()
+    i = local USize 0
+    while i < sl.len.
+        fp = sl[i].slice ()
+        skip = skip_basename.len > 0 and /str/eql (/fs/pathBasename fp) skip_basename
+        unless skip.
+            st_opt : opt /fs/FileStat = (/fs/stat R fp) catch null
+            when st_opt is val st, st.mtime_ns > out_mtime. return true
+        i <- i + 1
+    false
+
+private isWasmStale = fun ctx: ptr $R (/build/BuildCtx R), out_wasm: ptr $Ro slice U8 -> Bool
+    with [/mem/Read Ro, ...(/build/NativeBuildEffects R)].
+        when ctx.optionBool "force" false or ctx.optionBool "rebuild-wasm" false. return true
+        out_st_opt : opt /fs/FileStat = (/fs/stat R out_wasm) catch null
+        out_st = out_st_opt orelse return true
+
+        man_p = local ctx.path "package.tess"
+        defer man_p.deinit ()
+        man_st_opt : opt /fs/FileStat = (/fs/stat R (man_p.slice ())) catch null
+        when man_st_opt is val mst, mst.mtime_ns > out_st.mtime_ns. return true
+
+        site_src = local ctx.path "src"
+        defer site_src.deinit ()
+        when dirNewerThan ctx out_st.mtime_ns (site_src.slice ()) ".tess" "". return true
+
+        std_dir = local ctx.path "../tess/std"
+        defer std_dir.deinit ()
+        when dirNewerThan ctx out_st.mtime_ns (std_dir.slice ()) ".tess" "". return true
+
+        tess_src = local ctx.path "../tess/src"
+        defer tess_src.deinit ()
+        when dirNewerThan ctx out_st.mtime_ns (tess_src.slice ()) ".tess" "". return true
+
+        false
+
+private rebuildSiteViaSubprocess = fun ctx: ptr $R (/build/BuildCtx R), skip_wasm: Bool -> () with (/build/NativeBuildEffects R).
+    cmd = local ctx.tessCmd ()
+    defer cmd.deinit ()
+    cmd.setCwd (ctx.rootDir ())
+    cmd.arg "build"
+    cmd.arg "site"
+    ctx.addStdlibFlag @cmd
+    when skip_wasm.
+        cmd.arg "-Dskip-wasm=true"
+    if ctx.option "wasm-opt" is val wlvl.
+        wf = local (OwnedStr R).empty
+        defer wf.deinit ()
+        wf.appendSlice "-Dwasm-opt="
+        wf.appendSlice wlvl
+        cmd.arg (wf.slice ())
+    else when ctx.optionBool "no-wasm-opt" true.
+        cmd.arg "-Dno-wasm-opt=true"
+    when ctx.option "site-dir" is val sd.
+        f = local (OwnedStr R).empty
+        defer f.deinit ()
+        f.appendSlice "-Dsite-dir="
+        f.appendSlice sd
+        cmd.arg (f.slice ())
+    ctx.runChecked @cmd "failed to rebuild site after build script change"
+
+public serveSite = fun ctx: ptr $R (/build/BuildCtx R) -> () with (/build/NativeBuildEffects R).
+    unless ctx.hasTool "npx".
+        /ctrl/fail 'MissingTool "`npx` not found on PATH (required for `npx live-server`)"
+
+    site_dir = local resolveSiteDir ctx
+    defer site_dir.deinit ()
+    pg_dir = /fs/pathJoin R (site_dir.slice ()) "playground"
+    defer when pg_dir.len > 0. /mem/free pg_dir
+
+    out_wasm_default = /fs/pathJoin R pg_dir "tess.wasm"
+    defer when out_wasm_default.len > 0. /mem/free out_wasm_default
+    out_wasm = local ctx.optionOr "out" out_wasm_default
+    defer out_wasm.deinit ()
+
+    ;; Initial build (skips tess.wasm when up to date, and defaults to --no-wasm-opt for fast dev builds)
+    skip_wasm = ctx.optionBool "skip-wasm" false
+    if skip_wasm and /fs/exists R (out_wasm.slice ()).
+        ctx.log "Skipping initial tess.wasm build (-Dskip-wasm=true)"
+    else if isWasmStale ctx (out_wasm.slice ()).
+        buildWasmInternal ctx true
+    else
+        ctx.log "Skipping tess.wasm rebuild (up to date; pass -Dforce=true to force)"
+
+    buildSitePagesAndAssets ctx true
+
+    ;; Capture initial input snapshot before spawning live-server
+    stamps = local snapshotServeStamps ctx
+
+    ;; Spawn `npx live-server <site_dir>` in the background
+    srv_cmd = local (/process/Command R).init "npx"
+    defer srv_cmd.deinit ()
+    srv_cmd.arg "--yes"
+    srv_cmd.arg "live-server"
+    srv_cmd.arg (site_dir.slice ())
+
+    wait_ms = local ctx.optionOr "wait" "100"
+    defer wait_ms.deinit ()
+    wait_flag = local (OwnedStr R).empty
+    defer wait_flag.deinit ()
+    wait_flag.appendSlice "--wait="
+    wait_flag.appendSlice (wait_ms.slice ())
+    srv_cmd.arg (wait_flag.slice ())
+
+    when ctx.option "port" is val port.
+        pf = local (OwnedStr R).empty
+        defer pf.deinit ()
+        pf.appendSlice "--port="
+        pf.appendSlice port
+        srv_cmd.arg (pf.slice ())
+
+    when ctx.option "host" is val host.
+        hf = local (OwnedStr R).empty
+        defer hf.deinit ()
+        hf.appendSlice "--host="
+        hf.appendSlice host
+        srv_cmd.arg (hf.slice ())
+
+    when not ctx.optionBool "open" true or ctx.optionBool "no-browser" false.
+        srv_cmd.arg "--no-browser"
+
+    pcnt = ctx.passthroughCount ()
+    pi = local USize 0
+    while pi < pcnt.
+        srv_cmd.arg (ctx.passthroughArg pi)
+        pi <- pi + 1
+
+    ctx.log "Starting live-server and watching site/, docs/, examples/, and compiler sources (Ctrl-C to stop)"
+    srv = srv_cmd.spawnToFile ""
+    defer do
+        srv.kill ()
+        _ = (srv.wait ()) catch I32 0
+
+    ;; Watch loop with tiered incremental rebuilds
+    loop do
+        /time/sleepMs 250
+        next = snapshotServeStamps ctx
+        changed = (next.web != stamps.web
+            or next.docs != stamps.docs
+            or next.examples != stamps.examples
+            or next.pg_static != stamps.pg_static
+            or (not skip_wasm and next.wasm != stamps.wasm)
+            or next.build_scripts != stamps.build_scripts)
+        unless changed. continue
+
+        ;; Short debounce so atomic editor saves settle
+        /time/sleepMs 50
+        settled = snapshotServeStamps ctx
+
+        web_dirty = settled.web != stamps.web
+        docs_dirty = settled.docs != stamps.docs
+        ex_dirty = settled.examples != stamps.examples
+        pg_dirty = settled.pg_static != stamps.pg_static
+        wasm_dirty = not skip_wasm and settled.wasm != stamps.wasm
+        bld_dirty = settled.build_scripts != stamps.build_scripts
+
+        stamps <- settled
+
+        do
+            if bld_dirty.
+                ctx.log "Change detected in site/build/ - recompiling build script & rebuilding site"
+                rebuildSiteViaSubprocess ctx (not wasm_dirty and /fs/exists R (out_wasm.slice ()))
+            else do
+                when wasm_dirty.
+                    ctx.log "Change detected in compiler/stdlib/site src - rebuilding tess.wasm"
+                    buildWasmInternal ctx true
+                when web_dirty or docs_dirty or ex_dirty or pg_dirty or wasm_dirty.
+                    buildSitePagesAndAssets ctx ex_dirty
+            ctx.log "Rebuild complete (watching for changes...)"
+        where
+            /ctrl/Err => fun e: /ctrl/Error -> (). do
+                /io/stderr.writeAll "error[serve]: rebuild failed: "
+                /io/stderr.writeAll e.msg
+                /io/stderr.writeAll " (waiting for next change...)\n"
+
+private runClean = fun ctx: ptr $R (/build/BuildCtx R) -> () with (/build/NativeBuildEffects R).
+    ctx.log "Cleaning site/tess-out/ and site/.tess-cache/"
+    /fs/removeTree R (ctx.outDir ()) catch false
+    _ = /fs/removeTree R (ctx.cacheDir ()) catch false
+
+public build = fun b: ptr $R (/build/Builder R) -> () with (/build/NativeBuildEffects R).
+    _ = b.addNamedTask "wasm" "Build and validate freestanding browser compiler (tess.wasm)" buildWasm
+    s_site = b.addNamedTask "site" "Build unified tess-lang.dev static site (/, /walkthrough/, /docs/, /playground/)" buildSite
+    b.aliasStep "default" "Default step (builds full tess-lang.dev static site)" s_site
+
+    _ = b.addNamedTask "serve" "Build, serve with live-server, and live-rebuild on file changes" serveSite
+
+    s_test = b.addNamedTask "test" "Build site and run markdown + smoke test suites" testSite
+    b.dependOn s_test s_site
+
+    b.addNamedTask "publish" "Build, test, and deploy tess-lang.dev site via Cloudflare Wrangler Pages" publishSite
+    _ = b.addNamedTask "clean" "Remove site/tess-out/ and site/.tess-cache/" runClean

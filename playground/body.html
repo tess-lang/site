@@ -1,0 +1,183 @@
+    <div class="pg-toolbar" role="toolbar" aria-label="Playground controls">
+        <div class="pg-toolbar-left">
+            <label class="select-wrap" for="example-select">
+                <span class="sr-only">Example</span>
+                <select id="example-select" title="Load an example program"></select>
+            </label>
+            <span id="compiler-status" class="status-pill status-loading">Loading compiler…</span>
+        </div>
+
+        <div class="pg-toolbar-right">
+            <div class="opt-controls" role="group" aria-label="Optimization level">
+                <label class="select-wrap" for="opt-select">
+                    <span class="sr-only">Optimization</span>
+                    <select id="opt-select" title="Compiler optimization level (includes lazy-loaded wasm-opt / spirv-opt post-passes in Release modes)">
+                        <option value="debug">Opt: Debug (unopt)</option>
+                        <option value="basic">Opt: Basic (MIR + Emit)</option>
+                        <option value="release-safe">Opt: Release Safe</option>
+                        <option value="release-fast">Opt: Release Fast</option>
+                    </select>
+                </label>
+                <button id="btn-compare" class="btn btn-compare" type="button" aria-pressed="false"
+                    title="Compare WAT / WGSL / SPIR-V / MIR / Binary output across two optimization levels">
+                    Compare
+                </button>
+                <label class="select-wrap" id="compare-select-wrap" for="compare-select" hidden>
+                    <span class="sr-only">Compare against</span>
+                    <select id="compare-select" title="Secondary optimization level to compare against">
+                        <option value="debug">vs Debug</option>
+                        <option value="basic">vs Basic</option>
+                        <option value="release-safe" selected>vs Release Safe</option>
+                        <option value="release-fast">vs Release Fast</option>
+                    </select>
+                </label>
+            </div>
+
+            <div class="layout-toggle" role="group" aria-label="Workspace layout">
+                <button id="btn-layout-horizontal" class="layout-btn active" type="button"
+                    data-layout="horizontal" title="Side-by-side layout" aria-pressed="true">
+                    <svg width="14" height="14" viewBox="0 0 14 14" fill="none" aria-hidden="true">
+                        <rect x="1" y="1.5" width="12" height="11" rx="1.75" stroke="currentColor" stroke-width="1.3" />
+                        <line x1="7" y1="1.5" x2="7" y2="12.5" stroke="currentColor" stroke-width="1.3" />
+                    </svg>
+                </button>
+                <button id="btn-layout-vertical" class="layout-btn" type="button"
+                    data-layout="vertical" title="Stacked layout" aria-pressed="false">
+                    <svg width="14" height="14" viewBox="0 0 14 14" fill="none" aria-hidden="true">
+                        <rect x="1" y="1.5" width="12" height="11" rx="1.75" stroke="currentColor" stroke-width="1.3" />
+                        <line x1="1" y1="7" x2="13" y2="7" stroke="currentColor" stroke-width="1.3" />
+                    </svg>
+                </button>
+            </div>
+
+            <div class="btn-group">
+                <button id="btn-run" class="btn btn-primary" disabled title="Compile &amp; Run (Ctrl+Enter)">
+                    <span class="btn-icon">▶</span> Run
+                </button>
+                <button id="btn-check" class="btn" disabled title="Typecheck &amp; Verify MIR (Ctrl+Shift+Enter)">
+                    Check
+                </button>
+                <button id="btn-download" class="btn" disabled title="Download compiled .wasm binary">
+                    ↓ .wasm
+                </button>
+            </div>
+        </div>
+    </div>
+
+    <main class="workspace" id="workspace" data-layout="horizontal">
+        <section class="pane pane-editor" id="pane-editor">
+            <div class="pane-header">
+                <div class="pane-meta">
+                    <span id="cursor-pos">Ln 1, Col 1</span>
+                    <label class="live-toggle" title="Check syntax &amp; types automatically as you type">
+                        <input type="checkbox" id="live-check" checked />
+                        <span>Live check</span>
+                    </label>
+                </div>
+            </div>
+
+            <div class="editor-shell">
+                <div class="gutter" id="gutter" aria-hidden="true"></div>
+                <div class="editor-stage">
+                    <pre class="diag-layer" id="diag-layer" aria-hidden="true"></pre>
+                    <pre class="highlight-layer" id="highlight-layer"
+                        aria-hidden="true"><code id="highlight-code"></code></pre>
+                    <textarea id="code-input" class="code-input" spellcheck="false" autocomplete="off" autocorrect="off"
+                        autocapitalize="off" wrap="off" aria-label="Tess source code editor"></textarea>
+                </div>
+            </div>
+
+            <div class="editor-diag-bar" id="editor-diag-bar" hidden>
+                <span class="diag-bar-badge" id="diag-bar-badge">ERROR</span>
+                <span class="diag-bar-loc" id="diag-bar-loc"></span>
+                <span class="diag-bar-msg" id="diag-bar-msg"></span>
+                <button class="diag-bar-jump" id="diag-bar-jump" type="button"
+                    title="Jump cursor to diagnostic">Jump</button>
+            </div>
+
+            <footer class="editor-footer" id="editor-footer" hidden>
+                <div class="run-config" id="run-config" hidden>
+                    <div class="run-config-row" id="entry-row">
+                        <label class="cfg-label" for="entry-select">Entry</label>
+                        <select id="entry-select" class="cfg-select"></select>
+                        <div id="entry-args" class="cfg-fields"></div>
+                    </div>
+                    <div class="run-config-row" id="globals-row" hidden>
+                        <span class="cfg-label">Globals</span>
+                        <div id="global-fields" class="cfg-fields"></div>
+                    </div>
+                </div>
+            </footer>
+        </section>
+
+        <div class="splitter" id="splitter" role="separator" aria-orientation="vertical" tabindex="0"
+            title="Drag to resize (double-click to reset)"></div>
+
+        <section class="pane pane-output" id="pane-output">
+            <div class="pane-output-inner">
+                <div class="pane-header pane-header-tabs">
+                    <div class="pane-meta">
+                        <div class="tabs" role="tablist" id="output-tabs">
+                            <button class="tab active" role="tab" data-tab="output" aria-selected="true">Output</button>
+                            <button class="tab" role="tab" data-tab="wat" aria-selected="false">WAT</button>
+                            <button class="tab" role="tab" data-tab="wgsl" aria-selected="false" hidden>WGSL</button>
+                            <button class="tab" role="tab" data-tab="spv" aria-selected="false" hidden>SPIR-V</button>
+                            <button class="tab" role="tab" data-tab="mir" aria-selected="false">MIR</button>
+                            <button class="tab" role="tab" data-tab="core" aria-selected="false">Core</button>
+                            <button class="tab" role="tab" data-tab="ast" aria-selected="false">AST</button>
+                            <button class="tab" role="tab" data-tab="cst" aria-selected="false">CST</button>
+                            <button class="tab" role="tab" data-tab="tokens" aria-selected="false">Tokens</button>
+                            <button class="tab" role="tab" data-tab="wasm" aria-selected="false">Binary</button>
+                            <button class="tab" role="tab" data-tab="help" aria-selected="false">Help</button>
+                        </div>
+                        <span id="run-badge" class="run-badge"></span>
+                    </div>
+                </div>
+
+                <div class="output-body" id="output-body">
+                    <div id="panel-output" class="panel active">
+                        <div class="empty-state" id="empty-state">
+                            Press <kbd>Ctrl</kbd>+<kbd>Enter</kbd> or click <strong>Run</strong> to compile and execute Tess
+                            in WebAssembly.
+                        </div>
+                        <div id="shader-stage" class="shader-stage" hidden>
+                            <div class="shader-toolbar">
+                                <button id="btn-shader-pause" class="btn" type="button">Pause</button>
+                                <button id="btn-shader-reset" class="btn" type="button">Reset</button>
+                                <span id="shader-stats" class="shader-stats">WebGPU · 0 FPS</span>
+                            </div>
+                            <canvas id="shader-canvas" class="shader-canvas"></canvas>
+                        </div>
+                        <div id="output-content" class="output-stack" hidden></div>
+                    </div>
+
+                    <pre id="panel-ir" class="panel ir-view" hidden></pre>
+
+                    <div id="panel-compare" class="panel compare-view" hidden>
+                        <div class="compare-summary" id="compare-summary"></div>
+                        <div class="compare-grid">
+                            <div class="compare-col">
+                                <div class="compare-col-header" id="compare-left-header"></div>
+                                <pre class="ir-view compare-code" id="compare-left-code"></pre>
+                            </div>
+                            <div class="compare-col">
+                                <div class="compare-col-header" id="compare-right-header"></div>
+                                <pre class="ir-view compare-code" id="compare-right-code"></pre>
+                            </div>
+                        </div>
+                    </div>
+
+                    <article id="panel-help" class="panel doc-content help-view" hidden><!--HELP_HTML--></article>
+                </div>
+
+                <footer class="stats-bar" id="stats-bar">
+                    <span id="stats-text">Ready · compiler runs locally in WebAssembly</span>
+                    <span class="stats-right">Target: <code>wasm32</code> (multi-memory + EH + WasmFX)</span>
+                </footer>
+            </div>
+        </section>
+    </main>
+
+    <div id="hover-popover" class="hover-popover" role="tooltip" hidden></div>
+
+    <script type="module" src="./app.js"></script>

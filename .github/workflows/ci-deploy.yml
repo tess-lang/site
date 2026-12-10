@@ -1,0 +1,92 @@
+name: Build, Test & Deploy
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: site-ci-deploy-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+  deployments: write
+
+jobs:
+  build-and-deploy:
+    name: Build, Smoke Test & Deploy tess-lang.dev
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout site
+        uses: actions/checkout@v4
+        with:
+          path: site
+
+      - name: Checkout tess
+        uses: actions/checkout@v4
+        with:
+          repository: tess-lang/tess
+          path: tess
+
+      - name: Checkout docs
+        uses: actions/checkout@v4
+        with:
+          repository: tess-lang/docs
+          path: docs
+
+      - name: Checkout tessup
+        uses: actions/checkout@v4
+        with:
+          repository: tess-lang/tessup
+          path: tessup
+
+      - name: Checkout stage0 seed
+        uses: actions/checkout@v4
+        with:
+          repository: tess-lang/stage0
+          path: stage0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+
+      - name: Install binaryen (wasm-opt)
+        run: sudo apt-get update && sudo apt-get install -y binaryen
+
+      - name: Setup Rust (wasm32-unknown-unknown for naga-wasm)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+
+      - name: Cache Rust naga-wasm build
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: site/deps/naga-wasm -> target
+
+      - name: Bootstrap tess core compiler
+        shell: bash
+        working-directory: tess
+        run: |
+          mkdir -p tess-out/bin
+          xz -dc ../stage0/tess0.c.xz | ${CC:-cc} -std=c11 -O1 -x c - -lm -o tess-out/bin/tess-stage0
+          ./tess-out/bin/tess-stage0 build min -Dmode=release-safe
+
+      - name: Build site, Playground & run smoke tests
+        shell: bash
+        working-directory: site
+        run: |
+          ../tess/tess-out/bin/tess-min build test -Dmode=release-safe --stdlib-root ../tess/std
+
+      - name: Deploy to Cloudflare Pages
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        uses: cloudflare/wrangler-action@v3
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          workingDirectory: site
+          command: pages deploy tess-out/site --project-name=tess-lang-dev --branch=main
