@@ -23,8 +23,10 @@ private std_testing: ptr 'Constant slice U8 = /comptime/embedFile "../../tess/st
 private std_thread: ptr 'Constant slice U8 = /comptime/embedFile "../../tess/std/thread.tess"
 private std_async: ptr 'Constant slice U8 = /comptime/embedFile "../../tess/std/async.tess"
 private std_unicode: ptr 'Constant slice U8 = /comptime/embedFile "../../tess/std/unicode.tess"
+private std_ext: ptr 'Constant slice U8 = /comptime/embedFile "../../tess/std/ext.tess"
+private std_asset: ptr 'Constant slice U8 = /comptime/embedFile "../../tess/std/asset.tess"
 
-;;; Register all 21 embedded `std/*.tess` modules into `CompilerDb.virtual_modules`.
+;;; Register all 23 embedded `std/*.tess` modules into `CompilerDb.virtual_modules`.
 public registerStdlib = fun cdb: ptr $Rdb (db/CompilerDb $Rd) -> ()
     with [/mem/ReadWrite Rdb, /mem/ReadWrite Rd, /mem/Alloc Rd, /ctrl/Err].
         cdb.registerVirtualModule "/ctrl" std_ctrl
@@ -48,4 +50,6 @@ public registerStdlib = fun cdb: ptr $Rdb (db/CompilerDb $Rd) -> ()
         cdb.registerVirtualModule "/thread" std_thread
         cdb.registerVirtualModule "/async" std_async
         cdb.registerVirtualModule "/unicode" std_unicode
+        cdb.registerVirtualModule "/ext" std_ext
+        cdb.registerVirtualModule "/asset" std_asset
         ()

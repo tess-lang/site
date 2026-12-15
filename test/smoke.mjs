@@ -236,7 +236,7 @@ if (!spvComp.ok) {
   const hostRuntimePath = hostRuntimeArg
     ? path.resolve(hostRuntimeArg)
     : path.resolve(siteDir, "../../../tess/host/js/tess-runtime.mjs");
-  const { TessHostInstance } = await import(pathToFileURL(hostRuntimePath).href);
+  const { TessHostInstance, readAbiManifest, EnvBuilder, HookRegistry, HookPhase } = await import(pathToFileURL(hostRuntimePath).href);
   const ecsV1 = `
 Positions  = external "ecs"/"positions" [/attr/minPages 1] Region
 Velocities = external "ecs"/"velocities" [/attr/minPages 1] Region
@@ -293,6 +293,40 @@ public tick = fun (pos: ptr Positions slice F32, vel: ptr Velocities slice F32, 
       fail(`JS multi-memory v2 hot-reload tick mismatch: got [${posView[0]}, ${posView[1]}]`);
     }
   }
+
+  // 4b. Embedded tess.abi + EnvBuilder + re-entrant HookRegistry smoke test via tess.wasm
+  const hookGuestSrc = `
+Log = effect [/attr/abi "app.log"].
+    info : fun msg: ptr $R slice U8 -> () with [/mem/Read R]
+
+public around_inc = fun tok: U32, x: I32 -> I32 with [/ext/HookNext, Log].
+    Log.info "hook"
+    r = /ext/callNext I32 tok (x + 1)
+    r * 2
+`;
+  const ch = compiler.compile(hookGuestSrc);
+  if (!ch.ok) {
+    fail(`Playground tess.wasm failed to compile /ext/HookNext guest: ${ch.diagnosticsText}`);
+  } else {
+    const abiEmb = readAbiManifest(ch.wasmBytes);
+    if (!abiEmb || abiEmb.schema_version !== 2) {
+      fail("Playground compiled guest missing Schema v2 embedded tess.abi section");
+    } else {
+      const seenLogs = [];
+      const hooks = new HookRegistry();
+      hooks.definePoint("smoke.inc", { input: "i32", output: "i32" });
+      const eb = new EnvBuilder()
+        .attachHooks(hooks)
+        .provide("app.log", "info", (s) => seenLogs.push(s), { decodeStrings: true });
+      const g = await eb.instantiate(ch.wasmBytes, { ownerId: 1 });
+      hooks.registerWasm("smoke.inc", { ownerId: 1, phase: HookPhase.AROUND, guest: g, exportName: "around_inc" });
+      const out = hooks.invoke("smoke.inc", (v) => v + 10, 5);
+      // (5 + 1 + 10) * 2 = 32
+      if (out !== 32 || seenLogs.length !== 1 || seenLogs[0] !== "hook") {
+        fail(`Playground EnvBuilder+HookRegistry mismatch: out=${out}, logs=${JSON.stringify(seenLogs)}`);
+      }
+    }
+  }
 }
 
 // 5. Unified static site validation (/, /walkthrough/, /docs/, /docs/spec/, /docs/build-guide/, /playground/, /license/)
@@ -307,6 +341,11 @@ public tick = fun (pos: ptr Positions slice F32, vel: ptr Velocities slice F32, 
     "docs/std/prelude/index.html",
     "docs/std/mem/index.html",
     "docs/std/comptime/index.html",
+    "docs/kit/index.html",
+    "docs/kit/reference/index.html",
+    "docs/kit/api/index.html",
+    "docs/kit/api/ecs/index.html",
+    "docs/kit/api/host/index.html",
     "playground/index.html",
     "license/index.html",
     "ai-usage/index.html",
@@ -335,6 +374,9 @@ public tick = fun (pos: ptr Positions slice F32, vel: ptr Velocities slice F32, 
     "docs/spec/index.html",
     "docs/build-guide/index.html",
     "docs/std/index.html",
+    "docs/kit/index.html",
+    "docs/kit/reference/index.html",
+    "docs/kit/api/index.html",
     "playground/index.html",
     "license/index.html",
     "ai-usage/index.html",
@@ -344,6 +386,14 @@ public tick = fun (pos: ptr Positions slice F32, vel: ptr Velocities slice F32, 
     for (const ent of fs.readdirSync(stdHtmlRoot, { withFileTypes: true })) {
       if (ent.isDirectory() && fs.existsSync(path.join(stdHtmlRoot, ent.name, "index.html"))) {
         htmlPages.push(`docs/std/${ent.name}/index.html`);
+      }
+    }
+  }
+  const kitApiHtmlRoot = path.join(siteDir, "docs", "kit", "api");
+  if (fs.existsSync(kitApiHtmlRoot)) {
+    for (const ent of fs.readdirSync(kitApiHtmlRoot, { withFileTypes: true })) {
+      if (ent.isDirectory() && fs.existsSync(path.join(kitApiHtmlRoot, ent.name, "index.html"))) {
+        htmlPages.push(`docs/kit/api/${ent.name}/index.html`);
       }
     }
   }

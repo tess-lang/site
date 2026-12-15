@@ -456,6 +456,7 @@ private appendSiteHeadAndHeader = fun
     nav_wt_cls = if /str/eql active_nav "walkthrough". "nav-link active" else "nav-link"
     nav_ref_cls = if /str/eql active_nav "reference". "nav-link active" else "nav-link"
     nav_std_cls = if /str/eql active_nav "std". "nav-link active" else "nav-link"
+    nav_kit_cls = if /str/eql active_nav "kit". "nav-link active" else "nav-link"
     nav_spec_cls = if /str/eql active_nav "spec". "nav-link active" else "nav-link"
     nav_pg_cls = if /str/eql active_nav "playground". "nav-link active" else "nav-link"
 
@@ -466,6 +467,7 @@ private appendSiteHeadAndHeader = fun
     replaceInPlace @hdr "{{NAV_WALKTHROUGH}}" nav_wt_cls
     replaceInPlace @hdr "{{NAV_REFERENCE}}" nav_ref_cls
     replaceInPlace @hdr "{{NAV_STD}}" nav_std_cls
+    replaceInPlace @hdr "{{NAV_KIT}}" nav_kit_cls
     replaceInPlace @hdr "{{NAV_SPEC}}" nav_spec_cls
     replaceInPlace @hdr "{{NAV_PLAYGROUND}}" nav_pg_cls
 
@@ -546,6 +548,9 @@ private renderDocPage = fun
         replaceInPlace @body_html "href=\"spec.md\"" "href=\"./spec/\""
         replaceInPlace @body_html "href=\"build-guide.md\"" "href=\"./build-guide/\""
         replaceInPlace @body_html "href=\"std/index.md\"" "href=\"./std/\""
+        replaceInPlace @body_html "href=\"kit/guide.md\"" "href=\"./kit/\""
+        replaceInPlace @body_html "href=\"kit/reference.md\"" "href=\"./kit/reference/\""
+        replaceInPlace @body_html "href=\"kit/api/index.md\"" "href=\"./kit/api/\""
     else if /str/eql active_nav "build-guide".
         replaceInPlace @body_html "href=\"walkthrough.md\"" "href=\"../../walkthrough/\""
         replaceInPlace @body_html "href=\"reference.md\"" "href=\"../\""
@@ -723,6 +728,227 @@ private renderStdDocPages = fun ctx: ptr $R (/build/BuildCtx R), docs_dir: ptr $
                     _ = ctx.writeFileIfChanged out_p (out.slice ())
             i <- i + 1
 
+private rewriteKitPageMdLinks = fun html: ptr $Rp (OwnedStr $R), is_guide: Bool -> ()
+    with [/mem/ReadWrite Rp, /mem/ReadWrite R, /mem/Alloc R, /ctrl/Err].
+        src = html.slice ()
+        out = local (OwnedStr R).empty
+        defer out.deinit ()
+        pos = local USize 0
+        while pos < src.len.
+            if /str/indexOf src[pos ..< src.len] "href=\"" is val rel.
+                href_start = pos + rel + 6
+                out.appendSlice src[pos ..< href_start]
+                if /str/indexOfByte src[href_start ..< src.len] (U8 '"') is val qrel.
+                    target = src[href_start ..< (href_start + qrel)]
+                    is_ext = (/str/startsWith target "http://"
+                        or /str/startsWith target "https://"
+                        or /str/startsWith target "mailto:"
+                        or /str/startsWith target "#")
+                    if is_ext.
+                        out.appendSlice target
+                    else do
+                        hash_pos = /str/indexOfByte target (U8 '#') orelse target.len
+                        path_part = target[0 ..< hash_pos]
+                        frag_part = target[hash_pos ..< target.len]
+                        if /str/eql path_part "guide.md".
+                            out.appendSlice (if is_guide. "./" else "../")
+                            out.appendSlice frag_part
+                        else if /str/eql path_part "reference.md".
+                            out.appendSlice (if is_guide. "./reference/" else "./")
+                            out.appendSlice frag_part
+                        else if /str/eql path_part "api/index.md".
+                            out.appendSlice (if is_guide. "./api/" else "../api/")
+                            out.appendSlice frag_part
+                        else if /str/startsWith path_part "api/" and /str/endsWith path_part ".md".
+                            mod_stem = path_part[4 ..< (path_part.len - 3)]
+                            out.appendSlice (if is_guide. "./api/" else "../api/")
+                            out.appendSlice mod_stem
+                            out.append (U8 '/')
+                            out.appendSlice frag_part
+                        else
+                            out.appendSlice target
+                    out.append (U8 '"')
+                    pos <- href_start + qrel + 1
+                else
+                    out.appendSlice src[href_start ..< src.len]
+                    break
+            else
+                out.appendSlice src[pos ..< src.len]
+                break
+        html.clear ()
+        html.appendSlice (out.slice ())
+
+private renderKitMarkdownDoc = fun
+    ctx: ptr $R (/build/BuildCtx R)
+    out_path: ptr R slice U8
+    pg_dir: ptr R slice U8
+    title: ptr 'Constant slice U8
+    root: ptr 'Constant slice U8
+    toc_label: ptr 'Constant slice U8
+    is_guide: Bool
+    md_rel_path: ptr 'Constant slice U8
+-> () with (/build/NativeBuildEffects R).
+    src_p = local ctx.path md_rel_path
+    defer src_p.deinit ()
+    unless /fs/exists R (src_p.slice ()). return
+
+    raw_md = local runMarkdownRenderer ctx 3 pg_dir (src_p.slice ()) ""
+    defer raw_md.deinit ()
+    raw_sl = raw_md.slice ()
+    sep = /str/indexOfByte raw_sl (U8 0) orelse /ctrl/fail 'MarkdownFailed "missing TOC separator from render-markdown.mjs (kit)"
+
+    body_html = local (OwnedStr R).empty
+    defer body_html.deinit ()
+    body_html.appendSlice raw_sl[0 ..< sep]
+    rewriteKitPageMdLinks @body_html is_guide
+
+    toc_html = local (OwnedStr R).empty
+    defer toc_html.deinit ()
+    toc_html.appendSlice raw_sl[(sep + 1) ..< raw_sl.len]
+
+    out = local (OwnedStr R).empty
+    defer out.deinit ()
+    appendSiteHeadAndHeader ctx @out title root "kit" "assets/site.css" ""
+
+    out.appendSlice "<div class=\"page-scroll\">\n"
+    out.appendSlice "<div class=\"docs-shell\">\n"
+    out.appendSlice "    <div class=\"mobile-toc-bar\">\n"
+    out.appendSlice "        <button id=\"toc-toggle\" class=\"toc-toggle\" type=\"button\" aria-expanded=\"false\">Contents</button>\n"
+    out.appendSlice "    </div>\n"
+    out.appendSlice "    <aside id=\"docs-sidebar\" class=\"docs-sidebar\" aria-label=\"Table of contents\">\n"
+    out.appendSlice "        <div class=\"docs-sidebar-title\">"
+    out.appendSlice toc_label
+    out.appendSlice "</div>\n"
+    if is_guide.
+        out.appendSlice "        <ul class=\"toc-list\" style=\"margin-bottom:0.75rem\"><li class=\"toc-item toc-h2\"><a href=\"./reference/\">Kit Quick Reference →</a></li><li class=\"toc-item toc-h2\"><a href=\"./api/\">Kit API Reference →</a></li></ul>\n"
+    else
+        out.appendSlice "        <ul class=\"toc-list\" style=\"margin-bottom:0.75rem\"><li class=\"toc-item toc-h2\"><a href=\"../\">← Kit Guide</a></li><li class=\"toc-item toc-h2\"><a href=\"../api/\">Kit API Reference →</a></li></ul>\n"
+    out.appendSlice (toc_html.slice ())
+    out.appendSlice "    </aside>\n"
+    out.appendSlice "    <main class=\"doc-content\">\n"
+    out.appendSlice (body_html.slice ())
+    out.appendSlice "    </main>\n"
+    out.appendSlice "</div>\n"
+    out.appendSlice "</div>\n"
+
+    appendSiteFooter ctx @out root
+    _ = ctx.writeFileIfChanged out_path (out.slice ())
+
+private renderKitDocPages = fun
+    ctx: ptr $R (/build/BuildCtx R)
+    docs_dir: ptr $Rd slice U8
+    pg_dir: ptr R slice U8
+-> () with [/mem/Read Rd, ...(/build/NativeBuildEffects R)].
+    kit_src_dir = local ctx.path "../docs/kit"
+    defer kit_src_dir.deinit ()
+    unless /fs/exists R (kit_src_dir.slice ()). return
+
+    kit_out_dir = /fs/pathJoin R docs_dir "kit"
+    defer when kit_out_dir.len > 0. /mem/free kit_out_dir
+    /fs/mkdir R kit_out_dir
+
+    guide_out_p = /fs/pathJoin R kit_out_dir "index.html"
+    defer when guide_out_p.len > 0. /mem/free guide_out_p
+    renderKitMarkdownDoc ctx guide_out_p pg_dir "Tess Kit Guide · Tess" "../../" "Tess Kit Guide" true "../docs/kit/guide.md"
+
+    ref_dir = /fs/pathJoin R kit_out_dir "reference"
+    defer when ref_dir.len > 0. /mem/free ref_dir
+    /fs/mkdir R ref_dir
+    ref_out_p = /fs/pathJoin R ref_dir "index.html"
+    defer when ref_out_p.len > 0. /mem/free ref_out_p
+    renderKitMarkdownDoc ctx ref_out_p pg_dir "Tess Kit Reference · Tess" "../../../" "Kit Quick Reference" false "../docs/kit/reference.md"
+
+    api_src_dir = local ctx.path "../docs/kit/api"
+    defer api_src_dir.deinit ()
+    unless /fs/exists R (api_src_dir.slice ()). return
+
+    api_out_dir = /fs/pathJoin R kit_out_dir "api"
+    defer when api_out_dir.len > 0. /mem/free api_out_dir
+    /fs/mkdir R api_out_dir
+
+    md_files = local (/mem/ArrayList R (OwnedStr R)).empty
+    defer deinitOwnedList @md_files
+    ctx.collectFilesWithExt (api_src_dir.slice ()) ".md" @md_files
+
+    sl = md_files.slice ()
+    i = local USize 0
+    while i < sl.len.
+        fp = sl[i].slice ()
+        base = /fs/pathBasename fp
+        when /str/endsWith base ".md".
+            stem = base[0 ..< (base.len - 3)]
+            is_index = /str/eql stem "index"
+            toc_depth : USize = if is_index. 2 else 3
+            raw_md = local runMarkdownRenderer ctx toc_depth "" fp ""
+            defer raw_md.deinit ()
+            raw_sl = raw_md.slice ()
+            sep = /str/indexOfByte raw_sl (U8 0) orelse /ctrl/fail 'MarkdownFailed "missing TOC separator from render-markdown.mjs (kit api)"
+
+            body_html = local (OwnedStr R).empty
+            defer body_html.deinit ()
+            body_html.appendSlice raw_sl[0 ..< sep]
+            replaceInPlace @body_html "<code data-lang=\"tess\">" "<code data-lang=\"tess\" data-noplay=\"true\">"
+            rewriteStdMdLinks @body_html is_index
+
+            toc_html = local (OwnedStr R).empty
+            defer toc_html.deinit ()
+            toc_html.appendSlice raw_sl[(sep + 1) ..< raw_sl.len]
+
+            title = local (OwnedStr R).empty
+            defer title.deinit ()
+            if is_index.
+                title.appendSlice "Kit API Reference · Tess"
+            else do
+                title.appendSlice "/kit/"
+                title.appendSlice stem
+                title.appendSlice " · Kit API · Tess"
+
+            root = if is_index. "../../../" else "../../../../"
+
+            out = local (OwnedStr R).empty
+            defer out.deinit ()
+            appendSiteHeadAndHeader ctx @out (title.slice ()) root "kit" "assets/site.css" ""
+
+            out.appendSlice "<div class=\"page-scroll\">\n"
+            out.appendSlice "<div class=\"docs-shell\">\n"
+            out.appendSlice "    <div class=\"mobile-toc-bar\">\n"
+            out.appendSlice "        <button id=\"toc-toggle\" class=\"toc-toggle\" type=\"button\" aria-expanded=\"false\">Contents</button>\n"
+            out.appendSlice "    </div>\n"
+            out.appendSlice "    <aside id=\"docs-sidebar\" class=\"docs-sidebar\" aria-label=\"Table of contents\">\n"
+            out.appendSlice "        <div class=\"docs-sidebar-title\">"
+            if is_index.
+                out.appendSlice "Kit API Reference"
+            else do
+                out.appendSlice "/kit/"
+                out.appendSlice stem
+            out.appendSlice "</div>\n"
+            if is_index.
+                out.appendSlice "        <ul class=\"toc-list\" style=\"margin-bottom:0.75rem\"><li class=\"toc-item toc-h2\"><a href=\"../\">← Kit Guide</a></li><li class=\"toc-item toc-h2\"><a href=\"../reference/\">Kit Quick Reference</a></li></ul>\n"
+            else
+                out.appendSlice "        <ul class=\"toc-list\" style=\"margin-bottom:0.75rem\"><li class=\"toc-item toc-h2\"><a href=\"../\">← All Kit Modules</a></li><li class=\"toc-item toc-h2\"><a href=\"../../\">← Kit Guide</a></li></ul>\n"
+            out.appendSlice (toc_html.slice ())
+            out.appendSlice "    </aside>\n"
+            out.appendSlice "    <main class=\"doc-content\">\n"
+            out.appendSlice (body_html.slice ())
+            out.appendSlice "    </main>\n"
+            out.appendSlice "</div>\n"
+            out.appendSlice "</div>\n"
+
+            appendSiteFooter ctx @out root
+
+            if is_index.
+                out_p = /fs/pathJoin R api_out_dir "index.html"
+                defer when out_p.len > 0. /mem/free out_p
+                _ = ctx.writeFileIfChanged out_p (out.slice ())
+            else do
+                sub_dir = /fs/pathJoin R api_out_dir stem
+                defer when sub_dir.len > 0. /mem/free sub_dir
+                /fs/mkdir R sub_dir
+                out_p = /fs/pathJoin R sub_dir "index.html"
+                defer when out_p.len > 0. /mem/free out_p
+                _ = ctx.writeFileIfChanged out_p (out.slice ())
+        i <- i + 1
+
 private renderPlaygroundPage = fun ctx: ptr $R (/build/BuildCtx R), pg_dir: ptr $Rp slice U8 -> ()
     with [/mem/Read Rp, ...(/build/NativeBuildEffects R)].
         ctrl_p = local ctx.path "playground/controls.md"
@@ -843,6 +1069,7 @@ private buildSitePagesAndAssets = fun ctx: ptr $R (/build/BuildCtx R), regen_exa
     renderDocPage ctx bg_html_p pg_dir "Build Guide · Tess" "../../" "build-guide" "Build Guide" 3 "../docs/build-guide.md"
 
     renderStdDocPages ctx docs_dir
+    renderKitDocPages ctx docs_dir pg_dir
 
     renderPlaygroundPage ctx pg_dir
 
@@ -1114,6 +1341,10 @@ private snapshotServeStamps = fun ctx: ptr $R (/build/BuildCtx R) -> ServeStamps
     defer std_docs_dir.deinit ()
     when /fs/exists R (std_docs_dir.slice ()).
         h_docs <- mixDirStats ctx h_docs (std_docs_dir.slice ()) ".md" ""
+    kit_docs_dir = local ctx.path "../docs/kit"
+    defer kit_docs_dir.deinit ()
+    when /fs/exists R (kit_docs_dir.slice ()).
+        h_docs <- mixDirStats ctx h_docs (kit_docs_dir.slice ()) ".md" ""
 
     ;; Playground examples
     h_ex = local /hash/fnv_offset
