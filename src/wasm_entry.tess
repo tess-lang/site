@@ -94,13 +94,21 @@ private g_alloc : /mem/WasmAllocator = shared /mem/WasmAllocator.empty
 private g_slots : array 4 SlotBuf = shared [SlotBuf{}, SlotBuf{}, SlotBuf{}, SlotBuf{}]
 private g_snapshot : opt ptr 'Shared HoverSnapshot = shared null
 
-;;; Pure in-memory `SourceLoader` handler — all stdlib modules live in `cdb.virtual_modules`.
+;;; Pure in-memory `SourceLoader` handler — base `.tess` modules live in `cdb.virtual_modules`,
+;;; while embedded binary assets (such as `unicode_data/*.bin`) are served from `estd`.
 private runMemoryLoader = fun
     body: fun () -> $O with [db/SourceLoader 'Shared, ...$Rest]
--> O with [...Rest].
+-> O with [/mem/ReadWrite 'Shared, /mem/Alloc 'Shared, ...Rest].
     body () where
-        (db/SourceLoader 'Shared).readFile _ => null
-        (db/SourceLoader 'Shared).fileExists _ => false
+        (db/SourceLoader 'Shared).readFile path =>
+            match estd/lookupEmbeddedAsset path.
+                val blob =>
+                    (do
+                        dst = /mem/alloc 'Shared U8 blob.len
+                        /mem/copy dst blob
+                        dst) catch null
+                null => null
+        (db/SourceLoader 'Shared).fileExists path => estd/lookupEmbeddedAsset path != null
 
 private clearSnapshot = fun () -> () with [/mem/ReadWrite 'Shared, /mem/Alloc 'Shared].
     when g_snapshot is val snap.

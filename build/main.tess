@@ -260,11 +260,11 @@ private buildWasmInternal = fun ctx: ptr $R (/build/BuildCtx R), default_no_wasm
     out_wasm = local ctx.optionOr "out" out_wasm_default
     defer out_wasm.deinit ()
 
-    ;; Compile tess.wasm using site/package.tess (`src/embed_std.tess` embeds `../tess/std/*.tess` via `/comptime/embedFile`)
+    ;; Compile tess.wasm using site/package.tess (`src/embed_std.tess` embeds `../base/*.tess` via `/comptime/embedFile`)
     ctx.log "Building self-hosted Playground tess.wasm"
     man_path = local ctx.path "package.tess"
     defer man_path.deinit ()
-    std_path = local ctx.path "../tess/std"
+    std_path = local ctx.path "../base"
     defer std_path.deinit ()
 
     cmd = local ctx.tessCmd ()
@@ -456,7 +456,7 @@ private appendSiteHeadAndHeader = fun
     nav_wt_cls = if /str/eql active_nav "walkthrough". "nav-link active" else "nav-link"
     nav_ref_cls = if /str/eql active_nav "reference". "nav-link active" else "nav-link"
     nav_std_cls = if /str/eql active_nav "std". "nav-link active" else "nav-link"
-    nav_kit_cls = if /str/eql active_nav "kit". "nav-link active" else "nav-link"
+    nav_grout_cls = if /str/eql active_nav "grout". "nav-link active" else "nav-link"
     nav_spec_cls = if /str/eql active_nav "spec". "nav-link active" else "nav-link"
     nav_pg_cls = if /str/eql active_nav "playground". "nav-link active" else "nav-link"
 
@@ -467,7 +467,7 @@ private appendSiteHeadAndHeader = fun
     replaceInPlace @hdr "{{NAV_WALKTHROUGH}}" nav_wt_cls
     replaceInPlace @hdr "{{NAV_REFERENCE}}" nav_ref_cls
     replaceInPlace @hdr "{{NAV_STD}}" nav_std_cls
-    replaceInPlace @hdr "{{NAV_KIT}}" nav_kit_cls
+    replaceInPlace @hdr "{{NAV_GROUT}}" nav_grout_cls
     replaceInPlace @hdr "{{NAV_SPEC}}" nav_spec_cls
     replaceInPlace @hdr "{{NAV_PLAYGROUND}}" nav_pg_cls
 
@@ -542,26 +542,26 @@ private renderDocPage = fun
         replaceInPlace @body_html "href=\"reference.md\"" "href=\"../docs/\""
         replaceInPlace @body_html "href=\"spec.md\"" "href=\"../docs/spec/\""
         replaceInPlace @body_html "href=\"build-guide.md\"" "href=\"../docs/build-guide/\""
-        replaceInPlace @body_html "href=\"std/index.md\"" "href=\"../docs/std/\""
+        replaceInPlace @body_html "href=\"base/index.md\"" "href=\"../docs/base/\""
     else if /str/eql active_nav "reference".
         replaceInPlace @body_html "href=\"walkthrough.md\"" "href=\"../walkthrough/\""
         replaceInPlace @body_html "href=\"spec.md\"" "href=\"./spec/\""
         replaceInPlace @body_html "href=\"build-guide.md\"" "href=\"./build-guide/\""
-        replaceInPlace @body_html "href=\"std/index.md\"" "href=\"./std/\""
-        replaceInPlace @body_html "href=\"kit/guide.md\"" "href=\"./kit/\""
-        replaceInPlace @body_html "href=\"kit/reference.md\"" "href=\"./kit/reference/\""
-        replaceInPlace @body_html "href=\"kit/api/index.md\"" "href=\"./kit/api/\""
+        replaceInPlace @body_html "href=\"base/index.md\"" "href=\"./base/\""
+        replaceInPlace @body_html "href=\"grout/guide.md\"" "href=\"./grout/\""
+        replaceInPlace @body_html "href=\"grout/reference.md\"" "href=\"./grout/reference/\""
+        replaceInPlace @body_html "href=\"grout/api/index.md\"" "href=\"./grout/api/\""
     else if /str/eql active_nav "build-guide".
         replaceInPlace @body_html "href=\"walkthrough.md\"" "href=\"../../walkthrough/\""
         replaceInPlace @body_html "href=\"reference.md\"" "href=\"../\""
         replaceInPlace @body_html "href=\"spec.md\"" "href=\"../spec/\""
-        replaceInPlace @body_html "href=\"std/build.md\"" "href=\"../std/build/\""
-        replaceInPlace @body_html "href=\"std/index.md\"" "href=\"../std/\""
+        replaceInPlace @body_html "href=\"base/build.md\"" "href=\"../base/build/\""
+        replaceInPlace @body_html "href=\"base/index.md\"" "href=\"../base/\""
     else when /str/eql active_nav "spec".
         replaceInPlace @body_html "href=\"walkthrough.md\"" "href=\"../../walkthrough/\""
         replaceInPlace @body_html "href=\"reference.md\"" "href=\"../\""
         replaceInPlace @body_html "href=\"build-guide.md\"" "href=\"../build-guide/\""
-        replaceInPlace @body_html "href=\"std/index.md\"" "href=\"../std/\""
+        replaceInPlace @body_html "href=\"base/index.md\"" "href=\"../base/\""
 
     toc_html = local (OwnedStr R).empty
     defer toc_html.deinit ()
@@ -638,11 +638,11 @@ private rewriteStdMdLinks = fun html: ptr $Rp (OwnedStr $R), is_index: Bool -> (
 
 private renderStdDocPages = fun ctx: ptr $R (/build/BuildCtx R), docs_dir: ptr $Rd slice U8 -> ()
     with [/mem/Read Rd, ...(/build/NativeBuildEffects R)].
-        std_src_dir = local ctx.path "../docs/std"
+        std_src_dir = local ctx.path "../docs/base"
         defer std_src_dir.deinit ()
         unless /fs/exists R (std_src_dir.slice ()). return
 
-        std_out_dir = /fs/pathJoin R docs_dir "std"
+        std_out_dir = /fs/pathJoin R docs_dir "base"
         defer when std_out_dir.len > 0. /mem/free std_out_dir
         /fs/mkdir R std_out_dir
 
@@ -678,11 +678,11 @@ private renderStdDocPages = fun ctx: ptr $R (/build/BuildCtx R), docs_dir: ptr $
                 title = local (OwnedStr R).empty
                 defer title.deinit ()
                 if is_index.
-                    title.appendSlice "Standard Library · Tess"
+                    title.appendSlice "Base Library · Tess"
                 else do
                     unless /str/eql stem "prelude". title.append (U8 '/')
                     title.appendSlice stem
-                    title.appendSlice " · Standard Library · Tess"
+                    title.appendSlice " · Base Library · Tess"
 
                 root = if is_index. "../../" else "../../../"
 
@@ -698,13 +698,13 @@ private renderStdDocPages = fun ctx: ptr $R (/build/BuildCtx R), docs_dir: ptr $
                 out.appendSlice "    <aside id=\"docs-sidebar\" class=\"docs-sidebar\" aria-label=\"Table of contents\">\n"
                 out.appendSlice "        <div class=\"docs-sidebar-title\">"
                 if is_index.
-                    out.appendSlice "Standard Library"
+                    out.appendSlice "Base Library"
                 else do
                     unless /str/eql stem "prelude". out.append (U8 '/')
                     out.appendSlice stem
                 out.appendSlice "</div>\n"
                 unless is_index.
-                    out.appendSlice "        <ul class=\"toc-list\" style=\"margin-bottom:0.75rem\"><li class=\"toc-item toc-h2\"><a href=\"../\">← All Stdlib Modules</a></li></ul>\n"
+                    out.appendSlice "        <ul class=\"toc-list\" style=\"margin-bottom:0.75rem\"><li class=\"toc-item toc-h2\"><a href=\"../\">← All Base Modules</a></li></ul>\n"
                 out.appendSlice (toc_html.slice ())
                 out.appendSlice "    </aside>\n"
                 out.appendSlice "    <main class=\"doc-content\">\n"
@@ -778,7 +778,7 @@ private rewriteKitPageMdLinks = fun html: ptr $Rp (OwnedStr $R), is_guide: Bool 
         html.clear ()
         html.appendSlice (out.slice ())
 
-private renderKitMarkdownDoc = fun
+private renderGroutMarkdownDoc = fun
     ctx: ptr $R (/build/BuildCtx R)
     out_path: ptr R slice U8
     pg_dir: ptr R slice U8
@@ -808,7 +808,7 @@ private renderKitMarkdownDoc = fun
 
     out = local (OwnedStr R).empty
     defer out.deinit ()
-    appendSiteHeadAndHeader ctx @out title root "kit" "assets/site.css" ""
+    appendSiteHeadAndHeader ctx @out title root "grout" "assets/site.css" ""
 
     out.appendSlice "<div class=\"page-scroll\">\n"
     out.appendSlice "<div class=\"docs-shell\">\n"
@@ -820,9 +820,9 @@ private renderKitMarkdownDoc = fun
     out.appendSlice toc_label
     out.appendSlice "</div>\n"
     if is_guide.
-        out.appendSlice "        <ul class=\"toc-list\" style=\"margin-bottom:0.75rem\"><li class=\"toc-item toc-h2\"><a href=\"./reference/\">Kit Quick Reference →</a></li><li class=\"toc-item toc-h2\"><a href=\"./api/\">Kit API Reference →</a></li></ul>\n"
+        out.appendSlice "        <ul class=\"toc-list\" style=\"margin-bottom:0.75rem\"><li class=\"toc-item toc-h2\"><a href=\"./reference/\">Grout Quick Reference →</a></li><li class=\"toc-item toc-h2\"><a href=\"./api/\">Grout API Reference →</a></li></ul>\n"
     else
-        out.appendSlice "        <ul class=\"toc-list\" style=\"margin-bottom:0.75rem\"><li class=\"toc-item toc-h2\"><a href=\"../\">← Kit Guide</a></li><li class=\"toc-item toc-h2\"><a href=\"../api/\">Kit API Reference →</a></li></ul>\n"
+        out.appendSlice "        <ul class=\"toc-list\" style=\"margin-bottom:0.75rem\"><li class=\"toc-item toc-h2\"><a href=\"../\">← Grout Guide</a></li><li class=\"toc-item toc-h2\"><a href=\"../api/\">Grout API Reference →</a></li></ul>\n"
     out.appendSlice (toc_html.slice ())
     out.appendSlice "    </aside>\n"
     out.appendSlice "    <main class=\"doc-content\">\n"
@@ -834,35 +834,35 @@ private renderKitMarkdownDoc = fun
     appendSiteFooter ctx @out root
     _ = ctx.writeFileIfChanged out_path (out.slice ())
 
-private renderKitDocPages = fun
+private renderGroutDocPages = fun
     ctx: ptr $R (/build/BuildCtx R)
     docs_dir: ptr $Rd slice U8
     pg_dir: ptr R slice U8
 -> () with [/mem/Read Rd, ...(/build/NativeBuildEffects R)].
-    kit_src_dir = local ctx.path "../docs/kit"
-    defer kit_src_dir.deinit ()
-    unless /fs/exists R (kit_src_dir.slice ()). return
+    grout_src_dir = local ctx.path "../docs/grout"
+    defer grout_src_dir.deinit ()
+    unless /fs/exists R (grout_src_dir.slice ()). return
 
-    kit_out_dir = /fs/pathJoin R docs_dir "kit"
-    defer when kit_out_dir.len > 0. /mem/free kit_out_dir
-    /fs/mkdir R kit_out_dir
+    grout_out_dir = /fs/pathJoin R docs_dir "grout"
+    defer when grout_out_dir.len > 0. /mem/free grout_out_dir
+    /fs/mkdir R grout_out_dir
 
-    guide_out_p = /fs/pathJoin R kit_out_dir "index.html"
+    guide_out_p = /fs/pathJoin R grout_out_dir "index.html"
     defer when guide_out_p.len > 0. /mem/free guide_out_p
-    renderKitMarkdownDoc ctx guide_out_p pg_dir "Tess Kit Guide · Tess" "../../" "Tess Kit Guide" true "../docs/kit/guide.md"
+    renderGroutMarkdownDoc ctx guide_out_p pg_dir "Tess Grout Guide · Tess" "../../" "Tess Grout Guide" true "../docs/grout/guide.md"
 
-    ref_dir = /fs/pathJoin R kit_out_dir "reference"
+    ref_dir = /fs/pathJoin R grout_out_dir "reference"
     defer when ref_dir.len > 0. /mem/free ref_dir
     /fs/mkdir R ref_dir
     ref_out_p = /fs/pathJoin R ref_dir "index.html"
     defer when ref_out_p.len > 0. /mem/free ref_out_p
-    renderKitMarkdownDoc ctx ref_out_p pg_dir "Tess Kit Reference · Tess" "../../../" "Kit Quick Reference" false "../docs/kit/reference.md"
+    renderGroutMarkdownDoc ctx ref_out_p pg_dir "Grout Reference · Tess" "../../../" "Grout Quick Reference" false "../docs/grout/reference.md"
 
-    api_src_dir = local ctx.path "../docs/kit/api"
+    api_src_dir = local ctx.path "../docs/grout/api"
     defer api_src_dir.deinit ()
     unless /fs/exists R (api_src_dir.slice ()). return
 
-    api_out_dir = /fs/pathJoin R kit_out_dir "api"
+    api_out_dir = /fs/pathJoin R grout_out_dir "api"
     defer when api_out_dir.len > 0. /mem/free api_out_dir
     /fs/mkdir R api_out_dir
 
@@ -882,7 +882,7 @@ private renderKitDocPages = fun
             raw_md = local runMarkdownRenderer ctx toc_depth "" fp ""
             defer raw_md.deinit ()
             raw_sl = raw_md.slice ()
-            sep = /str/indexOfByte raw_sl (U8 0) orelse /ctrl/fail 'MarkdownFailed "missing TOC separator from render-markdown.mjs (kit api)"
+            sep = /str/indexOfByte raw_sl (U8 0) orelse /ctrl/fail 'MarkdownFailed "missing TOC separator from render-markdown.mjs (grout api)"
 
             body_html = local (OwnedStr R).empty
             defer body_html.deinit ()
@@ -897,17 +897,17 @@ private renderKitDocPages = fun
             title = local (OwnedStr R).empty
             defer title.deinit ()
             if is_index.
-                title.appendSlice "Kit API Reference · Tess"
+                title.appendSlice "Grout API Reference · Tess"
             else do
-                title.appendSlice "/kit/"
+                title.appendSlice "/grout/"
                 title.appendSlice stem
-                title.appendSlice " · Kit API · Tess"
+                title.appendSlice " · Grout API · Tess"
 
             root = if is_index. "../../../" else "../../../../"
 
             out = local (OwnedStr R).empty
             defer out.deinit ()
-            appendSiteHeadAndHeader ctx @out (title.slice ()) root "kit" "assets/site.css" ""
+            appendSiteHeadAndHeader ctx @out (title.slice ()) root "grout" "assets/site.css" ""
 
             out.appendSlice "<div class=\"page-scroll\">\n"
             out.appendSlice "<div class=\"docs-shell\">\n"
@@ -917,15 +917,15 @@ private renderKitDocPages = fun
             out.appendSlice "    <aside id=\"docs-sidebar\" class=\"docs-sidebar\" aria-label=\"Table of contents\">\n"
             out.appendSlice "        <div class=\"docs-sidebar-title\">"
             if is_index.
-                out.appendSlice "Kit API Reference"
+                out.appendSlice "Grout API Reference"
             else do
-                out.appendSlice "/kit/"
+                out.appendSlice "/grout/"
                 out.appendSlice stem
             out.appendSlice "</div>\n"
             if is_index.
-                out.appendSlice "        <ul class=\"toc-list\" style=\"margin-bottom:0.75rem\"><li class=\"toc-item toc-h2\"><a href=\"../\">← Kit Guide</a></li><li class=\"toc-item toc-h2\"><a href=\"../reference/\">Kit Quick Reference</a></li></ul>\n"
+                out.appendSlice "        <ul class=\"toc-list\" style=\"margin-bottom:0.75rem\"><li class=\"toc-item toc-h2\"><a href=\"../\">← Grout Guide</a></li><li class=\"toc-item toc-h2\"><a href=\"../reference/\">Grout Quick Reference</a></li></ul>\n"
             else
-                out.appendSlice "        <ul class=\"toc-list\" style=\"margin-bottom:0.75rem\"><li class=\"toc-item toc-h2\"><a href=\"../\">← All Kit Modules</a></li><li class=\"toc-item toc-h2\"><a href=\"../../\">← Kit Guide</a></li></ul>\n"
+                out.appendSlice "        <ul class=\"toc-list\" style=\"margin-bottom:0.75rem\"><li class=\"toc-item toc-h2\"><a href=\"../\">← All Grout Modules</a></li><li class=\"toc-item toc-h2\"><a href=\"../../\">← Grout Guide</a></li></ul>\n"
             out.appendSlice (toc_html.slice ())
             out.appendSlice "    </aside>\n"
             out.appendSlice "    <main class=\"doc-content\">\n"
@@ -1036,6 +1036,13 @@ private buildSitePagesAndAssets = fun ctx: ptr $R (/build/BuildCtx R), regen_exa
     defer when web_js_dst.len > 0. /mem/free web_js_dst
     _ = copyFileIfChanged ctx (web_js_src.slice ()) web_js_dst
 
+    fav_src = local ctx.path "web/favicon.ico"
+    defer fav_src.deinit ()
+    fav_dst = /fs/pathJoin R (site_dir.slice ()) "favicon.ico"
+    defer when fav_dst.len > 0. /mem/free fav_dst
+    when /fs/exists R (fav_src.slice ()).
+        _ = copyFileIfChanged ctx (fav_src.slice ()) fav_dst
+
     ;; Stage playground JS/Wasm sidecars first so Markdown rendering can pre-evaluate `output`/`preview` fences
     buildPlaygroundSidecarsAndJs ctx pg_dir regen_examples
 
@@ -1069,7 +1076,7 @@ private buildSitePagesAndAssets = fun ctx: ptr $R (/build/BuildCtx R), regen_exa
     renderDocPage ctx bg_html_p pg_dir "Build Guide · Tess" "../../" "build-guide" "Build Guide" 3 "../docs/build-guide.md"
 
     renderStdDocPages ctx docs_dir
-    renderKitDocPages ctx docs_dir pg_dir
+    renderGroutDocPages ctx docs_dir pg_dir
 
     renderPlaygroundPage ctx pg_dir
 
@@ -1337,14 +1344,14 @@ private snapshotServeStamps = fun ctx: ptr $R (/build/BuildCtx R) -> ServeStamps
     h_docs <- mixFileStat h_docs (spec_p.slice ())
     h_docs <- mixFileStat h_docs (bg_p.slice ())
     h_docs <- mixFileStat h_docs (ctrl_p.slice ())
-    std_docs_dir = local ctx.path "../docs/std"
+    std_docs_dir = local ctx.path "../docs/base"
     defer std_docs_dir.deinit ()
     when /fs/exists R (std_docs_dir.slice ()).
         h_docs <- mixDirStats ctx h_docs (std_docs_dir.slice ()) ".md" ""
-    kit_docs_dir = local ctx.path "../docs/kit"
-    defer kit_docs_dir.deinit ()
-    when /fs/exists R (kit_docs_dir.slice ()).
-        h_docs <- mixDirStats ctx h_docs (kit_docs_dir.slice ()) ".md" ""
+    grout_docs_dir = local ctx.path "../docs/grout"
+    defer grout_docs_dir.deinit ()
+    when /fs/exists R (grout_docs_dir.slice ()).
+        h_docs <- mixDirStats ctx h_docs (grout_docs_dir.slice ()) ".md" ""
 
     ;; Playground examples
     h_ex = local /hash/fnv_offset
@@ -1367,7 +1374,7 @@ private snapshotServeStamps = fun ctx: ptr $R (/build/BuildCtx R) -> ServeStamps
     h_pg <- mixFileStat h_pg (naga_rs.slice ())
     h_pg <- mixFileStat h_pg (naga_toml.slice ())
 
-    ;; Self-hosted tess.wasm inputs (site/src, tess/std, tess/src)
+    ;; Self-hosted tess.wasm inputs (site/src, base, tess/src)
     h_wasm = local /hash/fnv_offset
     man_p = local ctx.path "package.tess"
     defer man_p.deinit ()
@@ -1375,7 +1382,7 @@ private snapshotServeStamps = fun ctx: ptr $R (/build/BuildCtx R) -> ServeStamps
     site_src = local ctx.path "src"
     defer site_src.deinit ()
     h_wasm <- mixDirStats ctx h_wasm (site_src.slice ()) ".tess" ""
-    std_dir = local ctx.path "../tess/std"
+    std_dir = local ctx.path "../base"
     defer std_dir.deinit ()
     h_wasm <- mixDirStats ctx h_wasm (std_dir.slice ()) ".tess" ""
     tess_src = local ctx.path "../tess/src"
@@ -1436,7 +1443,7 @@ private isWasmStale = fun ctx: ptr $R (/build/BuildCtx R), out_wasm: ptr $Ro sli
         defer site_src.deinit ()
         when dirNewerThan ctx out_st.mtime_ns (site_src.slice ()) ".tess" "". return true
 
-        std_dir = local ctx.path "../tess/std"
+        std_dir = local ctx.path "../base"
         defer std_dir.deinit ()
         when dirNewerThan ctx out_st.mtime_ns (std_dir.slice ()) ".tess" "". return true
 

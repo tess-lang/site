@@ -163,9 +163,9 @@ const shaderSmokeSource = [
   "public fragMain = fun () -> () with [/attr/stage .fragment, /mem/Read 'Uniform, /mem/Read 'Input, /mem/Write 'Output].",
   "    u: Uniforms = uniforms",
   "    fc: vec 4 F32 = frag_coord",
-  "    uv = /gpu/vec2 (fc[0] / u.resolution[0]) (fc[1] / u.resolution[1])",
+  "    uv = /math/vec2 (fc[0] / u.resolution[0]) (fc[1] / u.resolution[1])",
   "    c = /math/sin (uv[0] * F32 6.28318 + u.time) * F32 0.5 + F32 0.5",
-  "    out_color <- /gpu/vec4 c uv[1] (F32 0.5) (F32 1.0)",
+  "    out_color <- /math/vec4 c uv[1] (F32 0.5) (F32 1.0)",
 ].join("\n");
 
 const spvComp = compiler.compile(shaderSmokeSource);
@@ -333,19 +333,20 @@ public around_inc = fun tok: U32, x: I32 -> I32 with [/ext/HookNext, Log].
 {
   const requiredFiles = [
     "index.html",
+    "favicon.ico",
     "walkthrough/index.html",
     "docs/index.html",
     "docs/spec/index.html",
     "docs/build-guide/index.html",
-    "docs/std/index.html",
-    "docs/std/prelude/index.html",
-    "docs/std/mem/index.html",
-    "docs/std/comptime/index.html",
-    "docs/kit/index.html",
-    "docs/kit/reference/index.html",
-    "docs/kit/api/index.html",
-    "docs/kit/api/ecs/index.html",
-    "docs/kit/api/host/index.html",
+    "docs/base/index.html",
+    "docs/base/prelude/index.html",
+    "docs/base/mem/index.html",
+    "docs/base/comptime/index.html",
+    "docs/grout/index.html",
+    "docs/grout/reference/index.html",
+    "docs/grout/api/index.html",
+    "docs/grout/api/ecs/index.html",
+    "docs/grout/api/host/index.html",
     "playground/index.html",
     "license/index.html",
     "ai-usage/index.html",
@@ -373,27 +374,27 @@ public around_inc = fun tok: U32, x: I32 -> I32 with [/ext/HookNext, Log].
     "docs/index.html",
     "docs/spec/index.html",
     "docs/build-guide/index.html",
-    "docs/std/index.html",
-    "docs/kit/index.html",
-    "docs/kit/reference/index.html",
-    "docs/kit/api/index.html",
+    "docs/base/index.html",
+    "docs/grout/index.html",
+    "docs/grout/reference/index.html",
+    "docs/grout/api/index.html",
     "playground/index.html",
     "license/index.html",
     "ai-usage/index.html",
   ];
-  const stdHtmlRoot = path.join(siteDir, "docs", "std");
+  const stdHtmlRoot = path.join(siteDir, "docs", "base");
   if (fs.existsSync(stdHtmlRoot)) {
     for (const ent of fs.readdirSync(stdHtmlRoot, { withFileTypes: true })) {
       if (ent.isDirectory() && fs.existsSync(path.join(stdHtmlRoot, ent.name, "index.html"))) {
-        htmlPages.push(`docs/std/${ent.name}/index.html`);
+        htmlPages.push(`docs/base/${ent.name}/index.html`);
       }
     }
   }
-  const kitApiHtmlRoot = path.join(siteDir, "docs", "kit", "api");
-  if (fs.existsSync(kitApiHtmlRoot)) {
-    for (const ent of fs.readdirSync(kitApiHtmlRoot, { withFileTypes: true })) {
-      if (ent.isDirectory() && fs.existsSync(path.join(kitApiHtmlRoot, ent.name, "index.html"))) {
-        htmlPages.push(`docs/kit/api/${ent.name}/index.html`);
+  const groutApiHtmlRoot = path.join(siteDir, "docs", "grout", "api");
+  if (fs.existsSync(groutApiHtmlRoot)) {
+    for (const ent of fs.readdirSync(groutApiHtmlRoot, { withFileTypes: true })) {
+      if (ent.isDirectory() && fs.existsSync(path.join(groutApiHtmlRoot, ent.name, "index.html"))) {
+        htmlPages.push(`docs/grout/api/${ent.name}/index.html`);
       }
     }
   }

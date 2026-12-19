@@ -4,10 +4,11 @@ There is no garbage collector and no borrow checker.
 
 The compiler is self-hosted and bootstraps from a single portable C11 seed using only `cc`, `ar`, and `xz`.
 
-Currently, Tess supports compilation to native x86_64 and aarch64 (via QBE 1.3
-or C11), multi-memory WebAssembly, and SPIR-V 1.6 shaders.
+Currently, Tess supports compilation to native x86_64 and aarch64 (via its
+self-hosted SSA backend `granite` or C11), multi-memory WebAssembly, and SPIR-V 1.6 shaders.
 
-The toolchain also includes a Wasmtime REPL and script runner, as well as a pure-Tess build
+The toolchain also includes a Wasmtime REPL and script runner, a native
+continuation-aware debugger (`tess debug` + DAP), and a pure-Tess build
 system, binding generator, markdown documentation generator, formatter, and LSP server.
 
 > This is a personal project built primarily for my own game development work.
@@ -156,9 +157,9 @@ public main = fun () -> () with /ctrl/BuiltinEffects.
 ## One Language for Host, Wasm, and GPU
 
 The compiler lowers a shared typed MIR to three backend families: native
-executables via QBE 1.3 or C11, freestanding multi-memory WebAssembly (used for
-hot-reloadable engine plugins and for this site's browser Playground), and
-SPIR-V 1.6 shaders for Vulkan and WebGPU. Shader stages reuse the same region
+executables via its self-hosted SSA backend (`granite`) or C11, freestanding
+multi-memory WebAssembly (used for hot-reloadable engine plugins and for this
+site's browser Playground), and SPIR-V 1.6 shaders for Vulkan and WebGPU. Shader stages reuse the same region
 and effect system to declare uniform, input, and output storage access. The
 preview below is compiled from this snippet to SPIR-V at build time; open it in
 the Playground to edit it or inspect the emitted SPIR-V and WGSL.
@@ -178,7 +179,7 @@ public fragMain = fun () -> ()
     with [/attr/stage .fragment, /mem/Read 'Uniform, /mem/Read 'Input, /mem/Write 'Output].
         u: Uniforms = uniforms
         fc: vec 4 F32 = frag_coord
-        uv = /gpu/vec2 (fc[0] / u.resolution[0]) (fc[1] / u.resolution[1])
+        uv = /math/vec2 (fc[0] / u.resolution[0]) (fc[1] / u.resolution[1])
         c = /math/sin (uv[0] * F32 6.28318 + u.time) * F32 0.5 + F32 0.5
-        out_color <- /gpu/vec4 c uv[1] (F32 0.5) (F32 1.0)
+        out_color <- /math/vec4 c uv[1] (F32 0.5) (F32 1.0)
 ```
