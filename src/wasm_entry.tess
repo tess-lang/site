@@ -294,6 +294,31 @@ private writeInternalError = fun
 
 ;; Success Metadata JSON (`writeSuccessMeta`, 1:1 with `driver/wasm.zig`)
 
+private coreHasGpuStage = fun
+    cdb: ptr $Rdb (db/CompilerDb $Rd)
+    core_mod: ptr $Rm (irmod/IrModule $Rir)
+-> Bool with [/mem/Read Rdb, /mem/Read Rd, /mem/Read Rm, /mem/Read Rir].
+    p = @cdb.pool
+    intn = @cdb.interner
+    items = core_mod.itemsSlice ()
+    i = local USize 0
+    while i < items.len.
+        when p.getNode items[i].ty is .pi pd.
+            when p.getNode pd.context is .row r.
+                when lctx/asSet p r.elements is val elems.
+                    ei = local USize 0
+                    while ei < elems.len.
+                        when
+                            p.asBuiltinApp elems[ei] is val ba
+                            ba.builtin == .attr
+                            ba.args.len == 2
+                        .
+                            when p.asIdent ba.args[0] is val kn, /str/eql (intn.get kn) "stage".
+                                return true
+                        ei <- ei + 1
+        i <- i + 1
+    false
+
 private archTagName = fun a: tgt/Arch -> ptr 'Constant slice U8.
     match a.
         .wasm32 => "wasm32"
@@ -923,11 +948,15 @@ private compileImpl = fun
     has_mir = local false
     defer when has_mir. mir_mod.deinit ()
 
+    lower_target = if flags band flag_target_spirv32 != 0 or coreHasGpuStage cdb @core_mod.
+        tgt/target_spirv32
+    else
+        tgt/target_wasm32
     lower_ok = local true
     dg/collectDiags 'Shared (@dlist). fun ().
         do
             lowered = mlow/lowerModule 'Shared 'Shared cdb @core_mod lctx/LowerOptions{
-                .target = tgt/target_wasm32
+                .target = lower_target
                 .safety = safety
                 .include_tests = false
             }
@@ -1243,11 +1272,15 @@ private dumpImpl = fun
                     mir_mod = local (mmod/MirModule 'Shared){}
                     has_mir = local false
                     defer when has_mir. mir_mod.deinit ()
+                    lower_target = if stage == .spv or coreHasGpuStage @cdb @core_mod.
+                        tgt/target_spirv32
+                    else
+                        tgt/target_wasm32
                     lower_ok = local true
                     dg/collectDiags 'Shared (@dlist). fun ().
                         do
                             lowered = mlow/lowerModule 'Shared 'Shared @cdb @core_mod lctx/LowerOptions{
-                                .target = tgt/target_wasm32
+                                .target = lower_target
                                 .safety = .safe
                                 .include_tests = false
                             }
