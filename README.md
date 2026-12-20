@@ -4,14 +4,14 @@ Static website generator and freestanding browser Playground (`tess.wasm` + `nag
 
 ## Building Locally
 
-Requires sibling checkouts of [`tess`](https://github.com/tess-lang/tess), [`docs`](https://github.com/tess-lang/docs), and [`tessup`](https://github.com/tess-lang/tessup) (plus Rust `wasm32-unknown-unknown` for `naga-wasm` and Node.js for tests):
+Requires sibling checkouts of [`tess`](https://github.com/tess-lang/tess), [`base`](https://github.com/tess-lang/base), [`docs`](https://github.com/tess-lang/docs), and [`tessup`](https://github.com/tess-lang/tessup) (plus Rust `wasm32-unknown-unknown` for `naga-wasm` and Node.js for tests):
 
 ```bash
 # Build site + Playground + run markdown & Playwright/Node smoke tests
-../tess/tess-out/bin/tess build test --stdlib-root ../tess/std
+../tess/tess-out/bin/tess build test --base-root ../base
 
 # Start local dev server with live rebuilds
-../tess/tess-out/bin/tess build serve --stdlib-root ../tess/std
+../tess/tess-out/bin/tess build serve --base-root ../base
 ```
 
 ## Deployment
