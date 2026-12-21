@@ -17,6 +17,7 @@ private std_io: ptr 'Constant slice U8 = /comptime/embedFile "../../base/io.tess
 private std_fs: ptr 'Constant slice U8 = /comptime/embedFile "../../base/fs.tess"
 private std_time: ptr 'Constant slice U8 = /comptime/embedFile "../../base/time.tess"
 private std_json: ptr 'Constant slice U8 = /comptime/embedFile "../../base/json.tess"
+private std_markdown: ptr 'Constant slice U8 = /comptime/embedFile "../../base/markdown.tess"
 private std_process: ptr 'Constant slice U8 = /comptime/embedFile "../../base/process.tess"
 private std_host: ptr 'Constant slice U8 = /comptime/embedFile "../../base/host.tess"
 private std_build: ptr 'Constant slice U8 = /comptime/embedFile "../../base/build.tess"
@@ -54,7 +55,7 @@ public lookupEmbeddedAsset = fun path: ptr $Rp slice U8 -> opt ptr 'Constant sli
     else if /str/endsWith path "unicode_data/norm_comp.bin". uni_norm_comp
     else null
 
-;;; Register all 24 embedded `base/*.tess` modules into `CompilerDb.virtual_modules`.
+;;; Register all 25 embedded `base/*.tess` modules into `CompilerDb.virtual_modules`.
 public registerStdlib = fun cdb: ptr $Rdb (db/CompilerDb $Rd) -> ()
     with [/mem/ReadWrite Rdb, /mem/ReadWrite Rd, /mem/Alloc Rd, /ctrl/Err].
         cdb.registerVirtualModule "/ctrl" std_ctrl
@@ -72,6 +73,7 @@ public registerStdlib = fun cdb: ptr $Rdb (db/CompilerDb $Rd) -> ()
         cdb.registerVirtualModule "/fs" std_fs
         cdb.registerVirtualModule "/time" std_time
         cdb.registerVirtualModule "/json" std_json
+        cdb.registerVirtualModule "/markdown" std_markdown
         cdb.registerVirtualModule "/process" std_process
         cdb.registerVirtualModule "/host" std_host
         cdb.registerVirtualModule "/build" std_build

@@ -7,6 +7,10 @@ publish = false
 [lib]
 crate-type = ["cdylib"]
 
+[[bin]]
+name = "naga-spv"
+path = "src/bin/naga-spv.rs"
+
 [dependencies]
 naga = { version = "24", default-features = false, features = [
     "spv-in",

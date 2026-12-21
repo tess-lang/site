@@ -1,13 +1,16 @@
 # tess-lang.dev
 
-Static website generator and freestanding browser Playground (`tess.wasm` + `naga.wasm`) for the **Tess** programming language (`https://tess-lang.dev/`).
+Pure-Tess static website generator (using `/markdown`) and freestanding browser Playground (`tess.wasm` + `naga.wasm`) for the **Tess** programming language (`https://tess-lang.dev/`).
 
 ## Building Locally
 
-Requires sibling checkouts of [`tess`](https://github.com/tess-lang/tess), [`base`](https://github.com/tess-lang/base), [`docs`](https://github.com/tess-lang/docs), and [`tessup`](https://github.com/tess-lang/tessup) (plus Rust `wasm32-unknown-unknown` for `naga-wasm` and Node.js for tests):
+Requires sibling checkouts of [`tess`](https://github.com/tess-lang/tess), [`base`](https://github.com/tess-lang/base), [`docs`](https://github.com/tess-lang/docs), and [`tessup`](https://github.com/tess-lang/tessup) (plus Rust `wasm32-unknown-unknown` for `naga-wasm`, and optional Node.js only for running the browser-JS Playground runtime smoke test `test/smoke.mjs`; zero `npm` or `node_modules` required):
 
 ```bash
-# Build site + Playground + run markdown & Playwright/Node smoke tests
+# Build site + Playground (pure Tess, zero Node.js)
+../tess/tess-out/bin/tess build --base-root ../base
+
+# Build site + Playground + run pure-Tess HTML/link checks and JS Playground smoke tests
 ../tess/tess-out/bin/tess build test --base-root ../base
 
 # Start local dev server with live rebuilds

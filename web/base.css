@@ -225,9 +225,17 @@ body.page-playground .site-header-inner {
 }
 
 .brand-mark {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
     color: var(--pink);
-    font-size: 17px;
     line-height: 1;
+}
+
+.brand-mark-svg {
+    display: block;
+    width: 20px;
+    height: 20px;
 }
 
 .brand-name {

@@ -1,6 +1,6 @@
 {
-    .name = "site"
-    .version = "0.3.0"
+    .name = "tess-lang-dev"
+    .version = "0.4.0"
     .src = "src"
     .entry = "src/wasm_entry.tess"
     .build = "build/main.tess"

@@ -334,6 +334,8 @@ public around_inc = fun tok: U32, x: I32 -> I32 with [/ext/HookNext, Log].
   const requiredFiles = [
     "index.html",
     "favicon.ico",
+    "favicon.svg",
+    "logo.svg",
     "walkthrough/index.html",
     "docs/index.html",
     "docs/spec/index.html",
@@ -342,6 +344,7 @@ public around_inc = fun tok: U32, x: I32 -> I32 with [/ext/HookNext, Log].
     "docs/base/prelude/index.html",
     "docs/base/mem/index.html",
     "docs/base/comptime/index.html",
+    "docs/base/markdown/index.html",
     "docs/grout/index.html",
     "docs/grout/reference/index.html",
     "docs/grout/api/index.html",
@@ -358,6 +361,7 @@ public around_inc = fun tok: U32, x: I32 -> I32 with [/ext/HookNext, Log].
     "assets/playground.css",
     "assets/highlight.js",
     "assets/site.js",
+    "assets/logo.svg",
     "LICENSE",
     "_headers",
   ];

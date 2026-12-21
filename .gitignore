@@ -1,5 +1,4 @@
 /tess-out/
-/.tess-cache/
+.tess-cache/
 /.wrangler/
-/node_modules/
 /deps/naga-wasm/target/
