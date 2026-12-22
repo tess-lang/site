@@ -4,7 +4,7 @@ const KEYWORDS = new Set([
   "public", "private", "protected", "test", "local", "shared",
   "newtype", "struct", "union", "enum", "external", "use", "infer", "erase",
   "interface", "effect", "instance", "impl", "fun", "patt",
-  "opt", "val", "ptr", "vec", "array", "slice", "buffer", "select",
+  "opt", "val", "ptr", "vec", "array", "slice", "buffer", "str", "select",
   "match", "if", "when", "unless", "do", "loop", "while", "until", "else", "in",
   "trap", "unreachable", "return", "unwind", "break", "continue",
   "with", "where", "not", "and", "or", "is", "orelse",
