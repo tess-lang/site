@@ -2,10 +2,12 @@
 capability-based memory regions, orphan-free interfaces, and algebraic effects.
 There is no garbage collector and no borrow checker.
 
-The compiler is self-hosted and bootstraps from a single portable C11 seed using only `cc`, `ar`, and `xz`.
+The compiler is self-hosted and bootstraps from a single portable C11 seed using only `cc` and `xz`.
 
 Currently, Tess supports compilation to native x86_64 and aarch64 (via its
 self-hosted SSA backend `granite` or C11), multi-memory WebAssembly, and SPIR-V 1.6 shaders.
+
+The ecosystem also includes `base` (freestanding standard library with deterministic math and Unicode 18.0.0), `grout` (portable Layer 2 ECS/mod/hot-reload app kit), [`slate`](./docs/slate/) (standalone BiDi/OpenType immediate-mode UI framework with a [live WebGPU/WebGL2 browser demo](./docs/slate/demo/)), and `mosaic` (bindless Vulkan 1.3 engine).
 
 The toolchain also includes a Wasmtime REPL and script runner, a native
 continuation-aware debugger (`tess debug` + DAP), and a pure-Tess build

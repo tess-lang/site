@@ -694,6 +694,7 @@ private appendSiteHeadAndHeader = fun
     nav_ref_cls = if /str/eql active_nav "reference". "nav-link active" else "nav-link"
     nav_std_cls = if /str/eql active_nav "std". "nav-link active" else "nav-link"
     nav_grout_cls = if /str/eql active_nav "grout". "nav-link active" else "nav-link"
+    nav_slate_cls = if /str/eql active_nav "slate". "nav-link active" else "nav-link"
     nav_spec_cls = if /str/eql active_nav "spec". "nav-link active" else "nav-link"
     nav_pg_cls = if /str/eql active_nav "playground". "nav-link active" else "nav-link"
 
@@ -705,6 +706,7 @@ private appendSiteHeadAndHeader = fun
     replaceInPlace @hdr "{{NAV_REFERENCE}}" nav_ref_cls
     replaceInPlace @hdr "{{NAV_STD}}" nav_std_cls
     replaceInPlace @hdr "{{NAV_GROUT}}" nav_grout_cls
+    replaceInPlace @hdr "{{NAV_SLATE}}" nav_slate_cls
     replaceInPlace @hdr "{{NAV_SPEC}}" nav_spec_cls
     replaceInPlace @hdr "{{NAV_PLAYGROUND}}" nav_pg_cls
 
@@ -788,6 +790,10 @@ private renderDocPage = fun
         replaceInPlace @body_html "href=\"grout/guide.md\"" "href=\"./grout/\""
         replaceInPlace @body_html "href=\"grout/reference.md\"" "href=\"./grout/reference/\""
         replaceInPlace @body_html "href=\"grout/api/index.md\"" "href=\"./grout/api/\""
+        replaceInPlace @body_html "href=\"slate/guide.md\"" "href=\"./slate/\""
+        replaceInPlace @body_html "href=\"slate/reference.md\"" "href=\"./slate/reference/\""
+        replaceInPlace @body_html "href=\"slate/design.md\"" "href=\"./slate/design/\""
+        replaceInPlace @body_html "href=\"slate/api/index.md\"" "href=\"./slate/api/\""
     else if /str/eql active_nav "build-guide".
         replaceInPlace @body_html "href=\"walkthrough.md\"" "href=\"../../walkthrough/\""
         replaceInPlace @body_html "href=\"reference.md\"" "href=\"../\""
@@ -1186,6 +1192,362 @@ private renderGroutDocPages = fun
                 _ = ctx.writeFileIfChanged out_p (out.slice ())
         i <- i + 1
 
+private rewriteSlatePageMdLinks = fun html: ptr $Rp (OwnedStr $R), page_kind: USize -> ()
+    with [/mem/ReadWrite Rp, /mem/ReadWrite R, /mem/Alloc R, /ctrl/Err].
+        ;; page_kind: 0 = guide (`/docs/slate/`), 1 = reference (`/docs/slate/reference/`), 2 = design (`/docs/slate/design/`)
+        src = html.slice ()
+        out = local (OwnedStr R).empty
+        defer out.deinit ()
+        pos = local USize 0
+        while pos < src.len.
+            if /str/indexOf src[pos ..< src.len] "href=\"" is val rel.
+                href_start = pos + rel + 6
+                out.appendSlice src[pos ..< href_start]
+                if /str/indexOfByte src[href_start ..< src.len] '"' is val qrel.
+                    target = src[href_start ..< (href_start + qrel)]
+                    is_ext = (/str/startsWith target "http://"
+                        or /str/startsWith target "https://"
+                        or /str/startsWith target "mailto:"
+                        or /str/startsWith target "#")
+                    if is_ext.
+                        out.appendSlice target
+                    else do
+                        hash_pos = /str/indexOfByte target '#' orelse target.len
+                        path_part = target[0 ..< hash_pos]
+                        frag_part = target[hash_pos ..< target.len]
+                        is_root = page_kind == 0
+                        if /str/eql path_part "guide.md".
+                            out.appendSlice (if is_root. "./" else "../")
+                            out.appendSlice frag_part
+                        else if /str/eql path_part "reference.md".
+                            out.appendSlice (if is_root. "./reference/" else if page_kind == 1. "./" else "../reference/")
+                            out.appendSlice frag_part
+                        else if /str/eql path_part "design.md".
+                            out.appendSlice (if is_root. "./design/" else if page_kind == 2. "./" else "../design/")
+                            out.appendSlice frag_part
+                        else if /str/eql path_part "demo/".
+                            out.appendSlice (if is_root. "./demo/" else "../demo/")
+                            out.appendSlice frag_part
+                        else if /str/eql path_part "api/index.md".
+                            out.appendSlice (if is_root. "./api/" else "../api/")
+                            out.appendSlice frag_part
+                        else if /str/startsWith path_part "api/" and /str/endsWith path_part ".md".
+                            mod_stem = path_part[4 ..< (path_part.len - 3)]
+                            out.appendSlice (if is_root. "./api/" else "../api/")
+                            out.appendSlice mod_stem
+                            out.append (U8 '/')
+                            out.appendSlice frag_part
+                        else
+                            out.appendSlice target
+                    out.append (U8 '"')
+                    pos <- href_start + qrel + 1
+                else
+                    out.appendSlice src[href_start ..< src.len]
+                    break
+            else
+                out.appendSlice src[pos ..< src.len]
+                break
+        html.clear ()
+        html.appendSlice (out.slice ())
+
+private renderSlateMarkdownDoc = fun
+    ctx: ptr $R (/build/BuildCtx R)
+    out_path: ptr R slice U8
+    pg_dir: ptr R slice U8
+    title: ptr 'Constant slice U8
+    root: ptr 'Constant slice U8
+    toc_label: ptr 'Constant slice U8
+    page_kind: USize
+    md_rel_path: ptr 'Constant slice U8
+-> () with (/build/NativeBuildEffects R).
+    src_p = local ctx.path md_rel_path
+    defer src_p.deinit ()
+    unless /fs/exists R (src_p.slice ()). return
+
+    raw_md = local runMarkdownRenderer ctx 3 pg_dir (src_p.slice ()) ""
+    defer raw_md.deinit ()
+    raw_sl = raw_md.slice ()
+    sep = /str/indexOfByte raw_sl (U8 0) orelse /ctrl/fail 'MarkdownFailed "missing TOC separator (slate)"
+
+    body_html = local (OwnedStr R).empty
+    defer body_html.deinit ()
+    body_html.appendSlice raw_sl[0 ..< sep]
+    rewriteSlatePageMdLinks @body_html page_kind
+
+    toc_html = local (OwnedStr R).empty
+    defer toc_html.deinit ()
+    toc_html.appendSlice raw_sl[(sep + 1) ..< raw_sl.len]
+
+    out = local (OwnedStr R).empty
+    defer out.deinit ()
+    appendSiteHeadAndHeader ctx @out title root "slate" "assets/site.css" ""
+
+    out.appendSlice "<div class=\"page-scroll\">\n"
+    out.appendSlice "<div class=\"docs-shell\">\n"
+    out.appendSlice "    <div class=\"mobile-toc-bar\">\n"
+    out.appendSlice "        <button id=\"toc-toggle\" class=\"toc-toggle\" type=\"button\" aria-expanded=\"false\">Contents</button>\n"
+    out.appendSlice "    </div>\n"
+    out.appendSlice "    <aside id=\"docs-sidebar\" class=\"docs-sidebar\" aria-label=\"Table of contents\">\n"
+    out.appendSlice "        <div class=\"docs-sidebar-title\">"
+    out.appendSlice toc_label
+    out.appendSlice "</div>\n"
+    if page_kind == 0.
+        out.appendSlice "        <ul class=\"toc-list\" style=\"margin-bottom:0.75rem\"><li class=\"toc-item toc-h2\"><a href=\"./demo/\">Live Web Demo →</a></li><li class=\"toc-item toc-h2\"><a href=\"./reference/\">Slate Quick Reference →</a></li><li class=\"toc-item toc-h2\"><a href=\"./api/\">Slate API Reference →</a></li><li class=\"toc-item toc-h2\"><a href=\"./design/\">Design Document →</a></li></ul>\n"
+    else if page_kind == 1.
+        out.appendSlice "        <ul class=\"toc-list\" style=\"margin-bottom:0.75rem\"><li class=\"toc-item toc-h2\"><a href=\"../\">← Slate Guide</a></li><li class=\"toc-item toc-h2\"><a href=\"../demo/\">Live Web Demo →</a></li><li class=\"toc-item toc-h2\"><a href=\"../api/\">Slate API Reference →</a></li><li class=\"toc-item toc-h2\"><a href=\"../design/\">Design Document →</a></li></ul>\n"
+    else
+        out.appendSlice "        <ul class=\"toc-list\" style=\"margin-bottom:0.75rem\"><li class=\"toc-item toc-h2\"><a href=\"../\">← Slate Guide</a></li><li class=\"toc-item toc-h2\"><a href=\"../demo/\">Live Web Demo →</a></li><li class=\"toc-item toc-h2\"><a href=\"../reference/\">Slate Quick Reference →</a></li><li class=\"toc-item toc-h2\"><a href=\"../api/\">Slate API Reference →</a></li></ul>\n"
+    out.appendSlice (toc_html.slice ())
+    out.appendSlice "    </aside>\n"
+    out.appendSlice "    <main class=\"doc-content\">\n"
+    out.appendSlice (body_html.slice ())
+    out.appendSlice "    </main>\n"
+    out.appendSlice "</div>\n"
+    out.appendSlice "</div>\n"
+
+    appendSiteFooter ctx @out root
+    _ = ctx.writeFileIfChanged out_path (out.slice ())
+
+private stageSlateWebDemo = fun
+    ctx: ptr $R (/build/BuildCtx R)
+    slate_out_dir: ptr $Rs slice U8
+    pg_dir: ptr $Rp slice U8
+-> () with [/mem/Read Rs, /mem/Read Rp, ...(/build/NativeBuildEffects R)].
+    demo_dir = /fs/pathJoin R slate_out_dir "demo"
+    defer when demo_dir.len > 0. /mem/free demo_dir
+    /fs/mkdir R demo_dir
+
+    ;; Compile or copy `ui_demo_mod.wasm` from `../grout`.
+    grout_man = local ctx.path "../grout/package.tess"
+    defer grout_man.deinit ()
+    ui_mod_src = local ctx.path "../grout/examples/web-host/ui_demo_mod.tess"
+    defer ui_mod_src.deinit ()
+    ui_wasm_dst = /fs/pathJoin R demo_dir "ui_demo_mod.wasm"
+    defer when ui_wasm_dst.len > 0. /mem/free ui_wasm_dst
+    grout_prebuilt = local ctx.path "../grout/tess-out/web-host/ui_demo_mod.wasm"
+    defer grout_prebuilt.deinit ()
+
+    when /fs/exists R (ui_mod_src.slice ()).
+        ui_ins = local [ui_mod_src.slice (), grout_man.slice (), ctx.compiler ()]
+        if
+            /fs/exists R (grout_prebuilt.slice ())
+            not ctx.isStaleOne (grout_prebuilt.slice ()) ui_ins[0 ..< 3]
+        .
+            _ = copyFileIfChanged ctx (grout_prebuilt.slice ()) ui_wasm_dst
+        else when ctx.isStaleOne ui_wasm_dst ui_ins[0 ..< 3].
+            ctx.log "Compiling Slate live web demo (ui_demo_mod.wasm)"
+            cmd = local ctx.tessCmd ()
+            defer cmd.deinit ()
+            cmd.arg "build"
+            cmd.arg "--no-build-script"
+            cmd.arg "--atomic"
+            cmd.arg "--target=wasm32"
+            cmd.arg "--mode"
+            cmd.arg "release-safe"
+            cmd.arg "--manifest"
+            cmd.arg (grout_man.slice ())
+            ctx.addStdlibFlag @cmd
+            cmd.arg "-o"
+            cmd.arg ui_wasm_dst
+            cmd.arg (ui_mod_src.slice ())
+            ctx.runChecked @cmd "failed to compile Slate web demo ui_demo_mod.wasm"
+
+    ;; Stage runtime JS + naga.wasm + WebGPU/WebGL2 host scripts.
+    rt_src = local ctx.path "../tess/host/js/tess-runtime.mjs"
+    defer rt_src.deinit ()
+    rt_dst = /fs/pathJoin R demo_dir "tess-runtime.mjs"
+    defer when rt_dst.len > 0. /mem/free rt_dst
+    when /fs/exists R (rt_src.slice ()).
+        _ = copyFileIfChanged ctx (rt_src.slice ()) rt_dst
+
+    naga_src = /fs/pathJoin R pg_dir "naga.wasm"
+    defer when naga_src.len > 0. /mem/free naga_src
+    naga_dst = /fs/pathJoin R demo_dir "naga.wasm"
+    defer when naga_dst.len > 0. /mem/free naga_dst
+    when /fs/exists R naga_src.
+        _ = copyFileIfChanged ctx naga_src naga_dst
+
+    nb_src = local ctx.path "../grout/examples/web-host/naga-bridge.mjs"
+    defer nb_src.deinit ()
+    nb_dst = /fs/pathJoin R demo_dir "naga-bridge.mjs"
+    defer when nb_dst.len > 0. /mem/free nb_dst
+    when /fs/exists R (nb_src.slice ()).
+        _ = copyFileIfChanged ctx (nb_src.slice ()) nb_dst
+
+    wh_src = local ctx.path "../grout/examples/web-host/web_host.mjs"
+    defer wh_src.deinit ()
+    wh_dst = /fs/pathJoin R demo_dir "web_host.mjs"
+    defer when wh_dst.len > 0. /mem/free wh_dst
+    when /fs/exists R (wh_src.slice ()).
+        _ = copyFileIfChanged ctx (wh_src.slice ()) wh_dst
+
+    sd_src = local ctx.path "web/slate-demo.mjs"
+    defer sd_src.deinit ()
+    sd_dst = /fs/pathJoin R demo_dir "slate-demo.mjs"
+    defer when sd_dst.len > 0. /mem/free sd_dst
+    _ = copyFileIfChanged ctx (sd_src.slice ()) sd_dst
+
+    ;; Render `/docs/slate/demo/index.html` using the unified site header and footer.
+    out = local (OwnedStr R).empty
+    defer out.deinit ()
+    appendSiteHeadAndHeader ctx @out "Slate Live Web Demo · Tess" "../../../" "slate" "assets/site.css" ""
+    out.appendSlice "<div class=\"page-scroll\">\n"
+    out.appendSlice "<main class=\"home-main doc-content\" style=\"max-width:1180px\">\n"
+    out.appendSlice "<div style=\"display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:0.75rem;margin-bottom:0.75rem\">\n"
+    out.appendSlice "  <div><h1 style=\"margin:0\">Slate Live Web Demo</h1>\n"
+    out.appendSlice "  <p style=\"margin:0.25rem 0 0;opacity:0.8\">Portable <code>ui_demo_mod.wasm</code> (Slate immediate-mode UI + bundled IBM Plex Sans + inline <code>.spirv32</code> SDF shader via <code>naga.wasm</code>). Automatically uses WebGPU with WebGL2 fallback.</p></div>\n"
+    out.appendSlice "  <div style=\"display:flex;align-items:center;gap:0.5rem;flex-wrap:wrap\">\n"
+    out.appendSlice "    <span id=\"slate-status\" class=\"nav-link\" style=\"border:1px solid currentColor;border-radius:999px;padding:0.2rem 0.65rem;font-size:0.85rem\">Initializing…</span>\n"
+    out.appendSlice "    <button id=\"slate-backend-auto\" class=\"toc-toggle active\" type=\"button\">Auto (WebGPU)</button>\n"
+    out.appendSlice "    <button id=\"slate-backend-webgl2\" class=\"toc-toggle\" type=\"button\">WebGL2</button>\n"
+    out.appendSlice "    <a class=\"nav-link\" href=\"../\">← Slate Guide</a>\n"
+    out.appendSlice "  </div>\n"
+    out.appendSlice "</div>\n"
+    out.appendSlice "<div id=\"slate-error\" hidden style=\"margin:0.75rem 0;padding:0.75rem 1rem;border-radius:8px;border:1px solid #ff5555;background:rgba(255,85,85,0.12);white-space:pre-wrap;font-family:monospace;font-size:0.85rem\"></div>\n"
+    out.appendSlice "<div style=\"border:1px solid var(--border, #2c2f3f);border-radius:10px;overflow:hidden;background:#0e1018\">\n"
+    out.appendSlice "  <div style=\"position:relative;width:100%;aspect-ratio:16/9;min-height:420px;background:#090b12\">\n"
+    out.appendSlice "    <canvas id=\"slate-canvas\" width=\"960\" height=\"540\" style=\"width:100%;height:100%;display:block\"></canvas>\n"
+    out.appendSlice "  </div>\n"
+    out.appendSlice "  <div style=\"display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:0.75rem;padding:0.6rem 0.9rem;border-top:1px solid var(--border, #2c2f3f);font-size:0.85rem;opacity:0.85\">\n"
+    out.appendSlice "    <span>Quads: <strong id=\"slate-quads\">—</strong> · Batches: <strong id=\"slate-batches\">—</strong> · Clicks: <strong id=\"slate-clicks\">—</strong></span>\n"
+    out.appendSlice "    <span id=\"slate-fps\">—</span>\n"
+    out.appendSlice "  </div>\n"
+    out.appendSlice "</div>\n"
+    out.appendSlice "<details style=\"margin-top:1rem\"><summary id=\"slate-shader-label\" style=\"cursor:pointer;font-weight:600\">Translated Shader (SPIR-V → naga.wasm)</summary>\n"
+    out.appendSlice "<pre class=\"doc-code doc-code-plain\" style=\"max-height:360px;overflow:auto\"><code id=\"slate-shader-code\">Loading…</code></pre></details>\n"
+    out.appendSlice "<script type=\"module\" src=\"./slate-demo.mjs\"></script>\n"
+    out.appendSlice "</main>\n"
+    out.appendSlice "</div>\n"
+    appendSiteFooter ctx @out "../../../"
+
+    idx_p = /fs/pathJoin R demo_dir "index.html"
+    defer when idx_p.len > 0. /mem/free idx_p
+    _ = ctx.writeFileIfChanged idx_p (out.slice ())
+
+private renderSlateDocPages = fun
+    ctx: ptr $R (/build/BuildCtx R)
+    docs_dir: ptr $Rd slice U8
+    pg_dir: ptr R slice U8
+-> () with [/mem/Read Rd, ...(/build/NativeBuildEffects R)].
+    slate_src_dir = local ctx.path "../docs/slate"
+    defer slate_src_dir.deinit ()
+    unless /fs/exists R (slate_src_dir.slice ()). return
+
+    slate_out_dir = /fs/pathJoin R docs_dir "slate"
+    defer when slate_out_dir.len > 0. /mem/free slate_out_dir
+    /fs/mkdir R slate_out_dir
+
+    guide_out_p = /fs/pathJoin R slate_out_dir "index.html"
+    defer when guide_out_p.len > 0. /mem/free guide_out_p
+    renderSlateMarkdownDoc ctx guide_out_p pg_dir "Slate UI Guide · Tess" "../../" "Slate UI Guide" 0 "../docs/slate/guide.md"
+
+    ref_dir = /fs/pathJoin R slate_out_dir "reference"
+    defer when ref_dir.len > 0. /mem/free ref_dir
+    /fs/mkdir R ref_dir
+    ref_out_p = /fs/pathJoin R ref_dir "index.html"
+    defer when ref_out_p.len > 0. /mem/free ref_out_p
+    renderSlateMarkdownDoc ctx ref_out_p pg_dir "Slate Reference · Tess" "../../../" "Slate Quick Reference" 1 "../docs/slate/reference.md"
+
+    des_dir = /fs/pathJoin R slate_out_dir "design"
+    defer when des_dir.len > 0. /mem/free des_dir
+    /fs/mkdir R des_dir
+    des_out_p = /fs/pathJoin R des_dir "index.html"
+    defer when des_out_p.len > 0. /mem/free des_out_p
+    renderSlateMarkdownDoc ctx des_out_p pg_dir "Slate Design · Tess" "../../../" "Slate Design" 2 "../docs/slate/design.md"
+
+    stageSlateWebDemo ctx slate_out_dir pg_dir
+
+    api_src_dir = local ctx.path "../docs/slate/api"
+    defer api_src_dir.deinit ()
+    unless /fs/exists R (api_src_dir.slice ()). return
+
+    api_out_dir = /fs/pathJoin R slate_out_dir "api"
+    defer when api_out_dir.len > 0. /mem/free api_out_dir
+    /fs/mkdir R api_out_dir
+
+    md_files = local (/mem/ArrayList R (OwnedStr R)).empty
+    defer deinitOwnedList @md_files
+    ctx.collectFilesWithExt (api_src_dir.slice ()) ".md" @md_files
+
+    sl = md_files.slice ()
+    i = local USize 0
+    while i < sl.len.
+        fp = sl[i].slice ()
+        base = /fs/pathBasename fp
+        when /str/endsWith base ".md".
+            stem = base[0 ..< (base.len - 3)]
+            is_index = /str/eql stem "index"
+            toc_depth : USize = if is_index. 2 else 3
+            raw_md = local runMarkdownRenderer ctx toc_depth "" fp ""
+            defer raw_md.deinit ()
+            raw_sl = raw_md.slice ()
+            sep = /str/indexOfByte raw_sl (U8 0) orelse /ctrl/fail 'MarkdownFailed "missing TOC separator (slate api)"
+
+            body_html = local (OwnedStr R).empty
+            defer body_html.deinit ()
+            body_html.appendSlice raw_sl[0 ..< sep]
+            replaceInPlace @body_html "<code data-lang=\"tess\">" "<code data-lang=\"tess\" data-noplay=\"true\">"
+            rewriteStdMdLinks @body_html is_index
+
+            toc_html = local (OwnedStr R).empty
+            defer toc_html.deinit ()
+            toc_html.appendSlice raw_sl[(sep + 1) ..< raw_sl.len]
+
+            title = local (OwnedStr R).empty
+            defer title.deinit ()
+            if is_index.
+                title.appendSlice "Slate API Reference · Tess"
+            else do
+                title.appendSlice "/slate/"
+                title.appendSlice stem
+                title.appendSlice " · Slate API · Tess"
+
+            root = if is_index. "../../../" else "../../../../"
+
+            out = local (OwnedStr R).empty
+            defer out.deinit ()
+            appendSiteHeadAndHeader ctx @out (title.slice ()) root "slate" "assets/site.css" ""
+
+            out.appendSlice "<div class=\"page-scroll\">\n"
+            out.appendSlice "<div class=\"docs-shell\">\n"
+            out.appendSlice "    <div class=\"mobile-toc-bar\">\n"
+            out.appendSlice "        <button id=\"toc-toggle\" class=\"toc-toggle\" type=\"button\" aria-expanded=\"false\">Contents</button>\n"
+            out.appendSlice "    </div>\n"
+            out.appendSlice "    <aside id=\"docs-sidebar\" class=\"docs-sidebar\" aria-label=\"Table of contents\">\n"
+            out.appendSlice "        <div class=\"docs-sidebar-title\">"
+            if is_index.
+                out.appendSlice "Slate API Reference"
+            else do
+                out.appendSlice "/slate/"
+                out.appendSlice stem
+            out.appendSlice "</div>\n"
+            if is_index.
+                out.appendSlice "        <ul class=\"toc-list\" style=\"margin-bottom:0.75rem\"><li class=\"toc-item toc-h2\"><a href=\"../\">← Slate Guide</a></li><li class=\"toc-item toc-h2\"><a href=\"../demo/\">Live Web Demo →</a></li><li class=\"toc-item toc-h2\"><a href=\"../reference/\">Slate Quick Reference</a></li></ul>\n"
+            else
+                out.appendSlice "        <ul class=\"toc-list\" style=\"margin-bottom:0.75rem\"><li class=\"toc-item toc-h2\"><a href=\"../\">← All Slate Modules</a></li><li class=\"toc-item toc-h2\"><a href=\"../../\">← Slate Guide</a></li><li class=\"toc-item toc-h2\"><a href=\"../../demo/\">Live Web Demo →</a></li></ul>\n"
+            out.appendSlice (toc_html.slice ())
+            out.appendSlice "    </aside>\n"
+            out.appendSlice "    <main class=\"doc-content\">\n"
+            out.appendSlice (body_html.slice ())
+            out.appendSlice "    </main>\n"
+            out.appendSlice "</div>\n"
+            out.appendSlice "</div>\n"
+
+            appendSiteFooter ctx @out root
+
+            if is_index.
+                out_p = /fs/pathJoin R api_out_dir "index.html"
+                defer when out_p.len > 0. /mem/free out_p
+                _ = ctx.writeFileIfChanged out_p (out.slice ())
+            else do
+                sub_dir = /fs/pathJoin R api_out_dir stem
+                defer when sub_dir.len > 0. /mem/free sub_dir
+                /fs/mkdir R sub_dir
+                out_p = /fs/pathJoin R sub_dir "index.html"
+                defer when out_p.len > 0. /mem/free out_p
+                _ = ctx.writeFileIfChanged out_p (out.slice ())
+        i <- i + 1
+
 private renderPlaygroundPage = fun ctx: ptr $R (/build/BuildCtx R), pg_dir: ptr $Rp slice U8 -> ()
     with [/mem/Read Rp, ...(/build/NativeBuildEffects R)].
         ctrl_p = local ctx.path "playground/controls.md"
@@ -1331,6 +1693,7 @@ private buildSitePagesAndAssets = fun ctx: ptr $R (/build/BuildCtx R), regen_exa
 
     renderStdDocPages ctx docs_dir
     renderGroutDocPages ctx docs_dir pg_dir
+    renderSlateDocPages ctx docs_dir pg_dir
 
     renderPlaygroundPage ctx pg_dir
 
@@ -1471,6 +1834,9 @@ private validateStaticSite = fun ctx: ptr $R (/build/BuildCtx R), site_dir: ptr 
             "walkthrough/index.html", "docs/index.html", "docs/spec/index.html"
             "docs/build-guide/index.html", "docs/base/index.html", "docs/base/markdown/index.html"
             "docs/grout/index.html", "docs/grout/reference/index.html", "docs/grout/api/index.html"
+            "docs/slate/index.html", "docs/slate/reference/index.html", "docs/slate/design/index.html"
+            "docs/slate/api/index.html", "docs/slate/demo/index.html", "docs/slate/demo/ui_demo_mod.wasm"
+            "docs/slate/demo/web_host.mjs", "docs/slate/demo/tess-runtime.mjs", "docs/slate/demo/slate-demo.mjs"
             "playground/index.html", "license/index.html", "ai-usage/index.html"
             "playground/tess.wasm", "playground/examples.js", "playground/app.js"
             "assets/base.css", "assets/site.css", "assets/playground.css"
@@ -1478,7 +1844,7 @@ private validateStaticSite = fun ctx: ptr $R (/build/BuildCtx R), site_dir: ptr 
             "LICENSE", "_headers", "install.sh", "install.ps1"
         ]
         ri = local USize 0
-        while ri < 29.
+        while ri < 38.
             full = /fs/pathJoin R site_dir required[ri]
             defer when full.len > 0. /mem/free full
             unless /fs/exists R full.
@@ -1810,6 +2176,10 @@ private snapshotServeStamps = fun ctx: ptr $R (/build/BuildCtx R) -> ServeStamps
     defer grout_docs_dir.deinit ()
     when /fs/exists R (grout_docs_dir.slice ()).
         h_docs <- mixDirStats ctx h_docs (grout_docs_dir.slice ()) ".md" ""
+    slate_docs_dir = local ctx.path "../docs/slate"
+    defer slate_docs_dir.deinit ()
+    when /fs/exists R (slate_docs_dir.slice ()).
+        h_docs <- mixDirStats ctx h_docs (slate_docs_dir.slice ()) ".md" ""
 
     ;; Playground examples
     h_ex = local /hash/fnv_offset

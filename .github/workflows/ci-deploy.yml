@@ -15,6 +15,9 @@ permissions:
   contents: read
   deployments: write
 
+env:
+  TESS_TOOLCHAIN: latest
+
 jobs:
   build-and-deploy:
     name: Build, Smoke Test & Deploy tess-lang.dev
@@ -26,7 +29,7 @@ jobs:
         with:
           path: tess-lang.dev
 
-      - name: Checkout tess
+      - name: Checkout tess (Playground compiler sources)
         uses: actions/checkout@v4
         with:
           repository: tess-lang/tess
@@ -50,6 +53,18 @@ jobs:
           repository: tess-lang/granite
           path: granite
 
+      - name: Checkout slate
+        uses: actions/checkout@v4
+        with:
+          repository: tess-lang/slate
+          path: slate
+
+      - name: Checkout grout
+        uses: actions/checkout@v4
+        with:
+          repository: tess-lang/grout
+          path: grout
+
       - name: Checkout docs
         uses: actions/checkout@v4
         with:
@@ -61,12 +76,6 @@ jobs:
         with:
           repository: tess-lang/tessup
           path: tessup
-
-      - name: Checkout stage0 seed
-        uses: actions/checkout@v4
-        with:
-          repository: tess-lang/stage0
-          path: stage0
 
       - name: Setup Node.js (browser JS Playground runtime smoke test only)
         uses: actions/setup-node@v4
@@ -86,19 +95,21 @@ jobs:
         with:
           workspaces: tess-lang.dev/deps/naga-wasm -> target
 
-      - name: Bootstrap tess core compiler
+      - name: Install Tess toolchain via tessup
         shell: bash
-        working-directory: tess
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          TESSUP_TOOLCHAIN: ${{ env.TESS_TOOLCHAIN }}
         run: |
-          mkdir -p tess-out/bin
-          xz -dc ../stage0/tess0.c.xz | ${CC:-cc} -std=c11 -O1 -x c - -lm -o tess-out/bin/tess-stage0
-          ./tess-out/bin/tess-stage0 build min -Dmode=release-safe
+          sh tessup/scripts/install.sh --no-modify-path --version "$TESSUP_TOOLCHAIN"
+          echo "$HOME/.tess/bin" >> "$GITHUB_PATH"
+          "$HOME/.tess/bin/tess" version
 
-      - name: Build tess-lang.dev, Playground & run smoke tests
+      - name: Build tess-lang.dev, Playground, Slate Demo & run smoke tests
         shell: bash
         working-directory: tess-lang.dev
         run: |
-          ../tess/tess-out/bin/tess-min build test -Dmode=release-safe --stdlib-root ../base
+          tess build test -Dmode=release-safe --stdlib-root ../base
 
       - name: Deploy to Cloudflare Pages
         if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
