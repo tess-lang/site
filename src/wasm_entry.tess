@@ -97,7 +97,7 @@ private g_snapshot : opt ptr 'Shared HoverSnapshot = shared null
 ;;; Pure in-memory `SourceLoader` handler — base `.tess` modules live in `cdb.virtual_modules`,
 ;;; while embedded binary assets (such as `unicode_data/*.bin`) are served from `estd`.
 private runMemoryLoader = fun
-    body: fun () -> $O with [db/SourceLoader 'Shared, ...$Rest]
+    body: fun -> $O with [db/SourceLoader 'Shared, ...$Rest]
 -> O with [/mem/ReadWrite 'Shared, /mem/Alloc 'Shared, ...Rest].
     body () where
         (db/SourceLoader 'Shared).readFile path =>
@@ -110,7 +110,7 @@ private runMemoryLoader = fun
                 null => null
         (db/SourceLoader 'Shared).fileExists path => estd/lookupEmbeddedAsset path != null
 
-private clearSnapshot = fun () -> () with [/mem/ReadWrite 'Shared, /mem/Alloc 'Shared].
+private clearSnapshot = fun -> () with [/mem/ReadWrite 'Shared, /mem/Alloc 'Shared].
     when g_snapshot is val snap.
         snap.deinit ()
         /mem/destroy snap
@@ -122,7 +122,7 @@ private storeSnapshot = fun
     clearSnapshot ()
     g_snapshot <- snap_ptr
 
-private clearResults = fun () -> () with [/mem/ReadWrite 'Shared, /mem/Alloc 'Shared].
+private clearResults = fun -> () with [/mem/ReadWrite 'Shared, /mem/Alloc 'Shared].
     i = local USize 0
     while i < num_slots.
         g_slots[i].buf.deinit ()
@@ -225,7 +225,7 @@ private renderDiagListHuman = fun
 ].
     ropts = dg/RenderOptions{ .format = .human, .use_color = false }
     ds = dlist.items ()
-    /io/withArrayListOut 'Diag out. fun ().
+    /io/withArrayListOut 'Diag out fun.
         i = local USize 0
         while i < ds.len.
             dp = dlist.items_buf.getPtr i catch unreachable
@@ -852,7 +852,7 @@ private writeSuccessMeta = fun
 
 ;; Compile, Dump, Hover & SPIR-V Disassembly Implementations
 
-private initPlaygroundDb = fun () -> db/CompilerDb 'Shared
+private initPlaygroundDb = fun -> db/CompilerDb 'Shared
     with [/mem/ReadWrite 'Shared, /mem/Alloc 'Shared, /ctrl/Err].
         cdb = local (db/CompilerDb 'Shared).init tgt/target_wasm32
         unwind defer cdb.deinit ()
@@ -891,7 +891,7 @@ private compileImpl = fun
 
     ;; Lex + Parse + Reduce
     parse_ok = local true
-    dg/collectDiags 'Shared (@dlist). fun ().
+    dg/collectDiags 'Shared (@dlist) fun.
         do
             _ = cdb.getOrParseAst sid
         where
@@ -913,8 +913,8 @@ private compileImpl = fun
     mod_name = cdb.intern "playground"
     no_deps : opt ptr 'Shared (/mem/ArrayList 'Shared ids/NameId) = null
     elab_ok = local true
-    runMemoryLoader. fun ().
-        dg/collectDiags 'Shared (@dlist). fun ().
+    runMemoryLoader fun.
+        dg/collectDiags 'Shared (@dlist) fun.
             do
                 core_mod <- elab/elaborateSourceIndexed 'Shared cdb sid mod_name tm/invalid_name true si false no_deps
                 has_core <- true
@@ -953,7 +953,7 @@ private compileImpl = fun
     else
         tgt/target_wasm32
     lower_ok = local true
-    dg/collectDiags 'Shared (@dlist). fun ().
+    dg/collectDiags 'Shared (@dlist) fun.
         do
             lowered = mlow/lowerModule 'Shared 'Shared cdb @core_mod lctx/LowerOptions{
                 .target = lower_target
@@ -1168,7 +1168,7 @@ private dumpImpl = fun
         .tokens => do
             stream = local (tk/TokenStream 'Shared){}
             ok = local true
-            dg/collectDiags 'Shared (@dlist). fun ().
+            dg/collectDiags 'Shared (@dlist) fun.
                 do
                     stream <- lex/scanSource 'Shared sid sf
                 where
@@ -1183,12 +1183,12 @@ private dumpImpl = fun
                 meta_buf <- (/mem/ArrayList 'Shared U8).empty
                 return U32 1
             tw = /io/arrayListWriter @text_buf
-            tw.runOut 'Dump. fun ().
+            tw.runOut 'Dump fun.
                 dmp/dumpTokens sf @stream show_trivia show_origin
         .cst => do
             stream = local (tk/TokenStream 'Shared){}
             ok_l = local true
-            dg/collectDiags 'Shared (@dlist). fun ().
+            dg/collectDiags 'Shared (@dlist) fun.
                 do
                     stream <- lex/scanSource 'Shared sid sf
                 where
@@ -1204,7 +1204,7 @@ private dumpImpl = fun
                 return U32 1
             cst_tree = local (/tess/text/cst/CstTree 'Shared){}
             ok_p = local true
-            dg/collectDiags 'Shared (@dlist). fun ().
+            dg/collectDiags 'Shared (@dlist) fun.
                 do
                     cst_tree <- psr/parseTokenStream 'Shared sid sf @stream
                 where
@@ -1219,11 +1219,11 @@ private dumpImpl = fun
                 meta_buf <- (/mem/ArrayList 'Shared U8).empty
                 return U32 1
             tw = /io/arrayListWriter @text_buf
-            tw.runOut 'Dump. fun ().
+            tw.runOut 'Dump fun.
                 dmp/dumpCst sf @stream @cst_tree show_origin
         .ast | .core | .mir | .spv | .abi => do
             ast_ok = local true
-            dg/collectDiags 'Shared (@dlist). fun ().
+            dg/collectDiags 'Shared (@dlist) fun.
                 do
                     _ = cdb.getOrParseAst sid
                 where
@@ -1238,10 +1238,10 @@ private dumpImpl = fun
                 return U32 1
 
             if stage == .ast.
-                dg/collectDiags 'Shared (@dlist). fun ().
+                dg/collectDiags 'Shared (@dlist) fun.
                     ast_ptr = cdb.getOrParseAst sid
                     tw = /io/arrayListWriter @text_buf
-                    tw.runOut 'Dump. fun ().
+                    tw.runOut 'Dump fun.
                         dmp/dumpAst sf ast_ptr
             else
                 core_mod = local (irmod/IrModule 'Shared){}
@@ -1249,8 +1249,8 @@ private dumpImpl = fun
                 defer when has_core. core_mod.deinit ()
                 mod_name = cdb.intern "playground"
                 elab_ok = local true
-                runMemoryLoader. fun ().
-                    dg/collectDiags 'Shared (@dlist). fun ().
+                runMemoryLoader fun.
+                    dg/collectDiags 'Shared (@dlist) fun.
                         do
                             core_mod <- elab/elaborateSource 'Shared @cdb sid mod_name tm/invalid_name true
                             has_core <- true
@@ -1277,7 +1277,7 @@ private dumpImpl = fun
                     else
                         tgt/target_wasm32
                     lower_ok = local true
-                    dg/collectDiags 'Shared (@dlist). fun ().
+                    dg/collectDiags 'Shared (@dlist) fun.
                         do
                             lowered = mlow/lowerModule 'Shared 'Shared @cdb @core_mod lctx/LowerOptions{
                                 .target = lower_target
@@ -1388,7 +1388,7 @@ private buildHoverSnapshot = fun
     defer dlist.deinit ()
 
     parse_ok = local true
-    dg/collectDiags 'Shared (@dlist). fun ().
+    dg/collectDiags 'Shared (@dlist) fun.
         do
             _ = cdb.getOrParseAst sid
         where
@@ -1397,8 +1397,8 @@ private buildHoverSnapshot = fun
 
     mod_name = cdb.intern "playground"
     no_deps : opt ptr 'Shared (/mem/ArrayList 'Shared ids/NameId) = null
-    runMemoryLoader. fun ().
-        dg/collectDiags 'Shared (@dlist). fun ().
+    runMemoryLoader fun.
+        dg/collectDiags 'Shared (@dlist) fun.
             do
                 cm = local elab/elaborateSourceIndexed 'Shared cdb sid mod_name tm/invalid_name true si true no_deps
                 cm.deinit ()
@@ -1468,8 +1468,8 @@ public tess_free = fun p: USize, len: USize -> () with [/mem/ReadWrite 'Shared].
         raw[0 ..< len]
     (@g_alloc).freeRaw sl 16
 
-public tess_reset = fun () -> () with [/mem/ReadWrite 'Shared].
-    (@g_alloc).run. fun ().
+public tess_reset = fun -> () with [/mem/ReadWrite 'Shared].
+    (@g_alloc).run fun.
         clearResults ()
 
 public tess_result_ptr = fun slot: U32 -> USize with [/mem/ReadWrite 'Shared].
@@ -1483,7 +1483,7 @@ public tess_result_len = fun slot: U32 -> USize with [/mem/ReadWrite 'Shared].
     g_slots[USize slot].buf.len ()
 
 public tess_compile = fun src_ptr: USize, src_len: USize, flags: U32 -> U32 with [/mem/ReadWrite 'Shared].
-    (@g_alloc).run. fun ().
+    (@g_alloc).run fun.
         clearResults ()
         src_text = inputSlice src_ptr src_len
         compileImpl src_text flags catch do
@@ -1491,7 +1491,7 @@ public tess_compile = fun src_ptr: USize, src_len: USize, flags: U32 -> U32 with
             U32 2
 
 public tess_dump = fun src_ptr: USize, src_len: USize, stage_raw: U32, flags: U32 -> U32 with [/mem/ReadWrite 'Shared].
-    (@g_alloc).run. fun ().
+    (@g_alloc).run fun.
         clearResults ()
         src_text = inputSlice src_ptr src_len
         stage : DumpStage = match stage_raw.
@@ -1510,7 +1510,7 @@ public tess_dump = fun src_ptr: USize, src_len: USize, stage_raw: U32, flags: U3
             U32 2
 
 public tess_hover = fun src_ptr: USize, src_len: USize, line: U32, col: U32 -> U32 with [/mem/ReadWrite 'Shared].
-    (@g_alloc).run. fun ().
+    (@g_alloc).run fun.
         clearResults ()
         src_text = inputSlice src_ptr src_len
         hoverImpl src_text line col catch do
@@ -1518,7 +1518,7 @@ public tess_hover = fun src_ptr: USize, src_len: USize, line: U32, col: U32 -> U
             U32 2
 
 public tess_disasm_spv = fun spv_ptr: USize, spv_len: USize -> U32 with [/mem/ReadWrite 'Shared].
-    (@g_alloc).run. fun ().
+    (@g_alloc).run fun.
         clearResults ()
         when spv_ptr == 0 or spv_len == 0. return U32 1
         spv_bytes = inputSlice spv_ptr spv_len
