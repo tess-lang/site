@@ -3,7 +3,6 @@
 
 import { TessWebHost } from "./web_host.mjs";
 
-const canvas = document.getElementById("slate-canvas");
 const statusBadge = document.getElementById("slate-status");
 const errorBanner = document.getElementById("slate-error");
 const statQuads = document.getElementById("slate-quads");
@@ -71,12 +70,17 @@ async function boot(forceWebGl2) {
   if (errorBanner) errorBanner.hidden = true;
 
   // Replace canvas element when switching graphics context type (`webgpu` <-> `webgl2`).
-  const parent = canvas.parentElement;
+  const curCanvas = document.getElementById("slate-canvas");
+  const parent = curCanvas?.parentElement;
+  if (!curCanvas || !parent) {
+    showError("Slate canvas mount point not found.");
+    return;
+  }
   const freshCanvas = document.createElement("canvas");
   freshCanvas.id = "slate-canvas";
   freshCanvas.width = 960;
   freshCanvas.height = 540;
-  parent.replaceChild(freshCanvas, document.getElementById("slate-canvas"));
+  parent.replaceChild(freshCanvas, curCanvas);
 
   try {
     const gfx = await initGraphics(freshCanvas, forceWebGl2);
