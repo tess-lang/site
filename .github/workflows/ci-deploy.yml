@@ -99,9 +99,8 @@ jobs:
         shell: bash
         env:
           GITHUB_TOKEN: ${{ github.token }}
-          TESSUP_TOOLCHAIN: ${{ env.TESS_TOOLCHAIN }}
         run: |
-          sh tessup/scripts/install.sh --no-modify-path --version "$TESSUP_TOOLCHAIN"
+          sh tessup/scripts/install.sh --no-modify-path --version "$TESS_TOOLCHAIN"
           echo "$HOME/.tess/bin" >> "$GITHUB_PATH"
           "$HOME/.tess/bin/tess" version
 
