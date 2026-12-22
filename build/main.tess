@@ -3,12 +3,12 @@
 private OwnedStr = fun R: Region -> Type. /mem/ArrayList R U8
 
 private ExampleSpec = struct {
-    .id: ptr 'Constant slice U8
-    .title: ptr 'Constant slice U8
-    .rel_path: ptr 'Constant slice U8
+    .id: str 'Constant
+    .title: str 'Constant
+    .rel_path: str 'Constant
 }
 
-private playground_examples : array 17 ExampleSpec = [
+private playground_examples : array _ ExampleSpec = [
     { .id = "hello", .title = "Hello World (hello.tess)", .rel_path = "../tess/examples/basics/hello.tess" }
     { .id = "fibonacci", .title = "Fibonacci & Loops (fibonacci.tess)", .rel_path = "../tess/examples/basics/fibonacci.tess" }
     { .id = "streams", .title = "I/O Streams & Interfaces (streams.tess)", .rel_path = "../tess/examples/basics/streams.tess" }
@@ -28,7 +28,7 @@ private playground_examples : array 17 ExampleSpec = [
     { .id = "shader_compute", .title = "GPU Shader: Compute Interference (compute_particles.tess)", .rel_path = "../tess/examples/shaders/compute_particles.tess" }
 ]
 
-private playground_js_assets : array 6 (ptr 'Constant slice U8) = [
+private playground_js_assets : array _ str 'Constant = [
     "app.js"
     "tess-runtime.js"
     "wasm2wat.js"
@@ -37,7 +37,7 @@ private playground_js_assets : array 6 (ptr 'Constant slice U8) = [
     "opt-bridge.js"
 ]
 
-private required_wasm_exports : array 10 (ptr 'Constant slice U8) = [
+private required_wasm_exports : array _ str 'Constant = [
     "memory"
     "tess_alloc"
     "tess_free"
@@ -50,7 +50,7 @@ private required_wasm_exports : array 10 (ptr 'Constant slice U8) = [
     "tess_disasm_spv"
 ]
 
-private readUleb128 = fun bytes: ptr $Rb slice U8, pos: ptr $Rp USize -> opt U32
+private readUleb128 = fun bytes: str $Rb, pos: ptr $Rp USize -> opt U32
     with [/mem/Read Rb, /mem/ReadWrite Rp].
         res = local U32 0
         shift = local U32 0
@@ -65,7 +65,7 @@ private readUleb128 = fun bytes: ptr $Rb slice U8, pos: ptr $Rp USize -> opt U32
         null
 
 ;;; Pure-Tess freestanding Wasm32 binary validator (0 imports + all 10 required exports).
-public validateFreestandingWasm = fun R: Region, wasm_path: ptr $Rp slice U8 -> ()
+public validateFreestandingWasm = fun R: Region, wasm_path: str $Rp -> ()
     with [/mem/Read Rp, /mem/ReadWrite R, /mem/Alloc R, /fs/FsRead R, /host/Interop, /ctrl/Err].
         bytes = /fs/readFile R wasm_path
         defer when bytes.len > 0. /mem/free bytes
@@ -123,7 +123,7 @@ public validateFreestandingWasm = fun R: Region, wasm_path: ptr $Rp slice U8 -> 
         /io/stdout.writeUInt (U64 bytes.len)
         /io/stdout.writeAll " bytes)\n"
 
-public generateExamplesJs = fun ctx: ptr $R (/build/BuildCtx R), out_path: ptr $Ro slice U8 -> ()
+public generateExamplesJs = fun ctx: ptr $R (/build/BuildCtx R), out_path: str $Ro -> ()
     with [/mem/Read Ro, ...(/build/NativeBuildEffects R)].
         out = local (OwnedStr R).empty
         defer out.deinit ()
@@ -167,7 +167,7 @@ public generateExamplesJs = fun ctx: ptr $R (/build/BuildCtx R), out_path: ptr $
         out.appendSlice "];\n"
         _ = ctx.writeFileIfChanged out_path (out.slice ())
 
-private escapeScriptBody = fun R: Region, text: ptr $Rs slice U8 -> OwnedStr R
+private escapeScriptBody = fun R: Region, text: str $Rs -> OwnedStr R
     with [/mem/Read Rs, /mem/ReadWrite R, /mem/Alloc R, /ctrl/Err].
         out = local (OwnedStr R).empty
         unwind defer out.deinit ()
@@ -192,7 +192,7 @@ private escapeScriptBody = fun R: Region, text: ptr $Rs slice U8 -> OwnedStr R
                 i <- i + 1
         out
 
-private stripTrailingNewline = fun s: ptr $Rs slice U8 -> ptr Rs slice U8 with [/mem/Read Rs].
+private stripTrailingNewline = fun s: str $Rs -> str Rs with [/mem/Read Rs].
     if s.len > 0 and s[s.len - 1] == '\n'. s[0 ..< (s.len - 1)] else s
 
 private resolveNagaSpvBin = fun ctx: ptr $R (/build/BuildCtx R) -> OwnedStr R with (/build/NativeBuildEffects R).
@@ -230,11 +230,11 @@ private resolveNagaSpvBin = fun ctx: ptr $R (/build/BuildCtx R) -> OwnedStr R wi
 
     /ctrl/fail 'MissingNagaSpv "naga-spv CLI not found (install Rust cargo or set OPT_SIDECARS_DIR)"
 
-private extractFragmentEntryName = fun R: Region, manifest_path: ptr $Rm slice U8 -> OwnedStr R
+private extractFragmentEntryName = fun R: Region, manifest_path: str $Rm -> OwnedStr R
     with [/mem/Read Rm, /mem/ReadWrite R, /mem/Alloc R, /fs/FsRead R, /ctrl/Err].
         out = local (OwnedStr R).empty
         unwind defer out.deinit ()
-        raw_opt : opt ptr R slice U8 = (/fs/readFile R manifest_path) catch null
+        raw_opt : opt str R = (/fs/readFile R manifest_path) catch null
         when raw_opt is val raw.
             defer when raw.len > 0. /mem/free raw
             doc_opt : opt (/json/Document R) = (/json/parse R raw) catch null
@@ -259,7 +259,7 @@ private extractFragmentEntryName = fun R: Region, manifest_path: ptr $Rm slice U
         out.appendSlice "fragMain"
         out
 
-private evaluatePreviews = fun ctx: ptr $R (/build/BuildCtx R), html: ptr $Rh slice U8 -> OwnedStr R
+private evaluatePreviews = fun ctx: ptr $R (/build/BuildCtx R), html: str $Rh -> OwnedStr R
     with [/mem/Read Rh, ...(/build/NativeBuildEffects R)].
         out = local (OwnedStr R).empty
         unwind defer out.deinit ()
@@ -415,9 +415,9 @@ private evaluatePreviews = fun ctx: ptr $R (/build/BuildCtx R), html: ptr $Rh sl
 private runMarkdownRenderer = fun
     ctx: ptr $R (/build/BuildCtx R)
     toc_depth: USize
-    pg_dir: ptr $Rpg slice U8
-    file1: ptr $Rp1 slice U8
-    file2: ptr $Rp2 slice U8
+    pg_dir: str $Rpg
+    file1: str $Rp1
+    file2: str $Rp2
 -> OwnedStr R with [/mem/Read Rpg, /mem/Read Rp1, /mem/Read Rp2, ...(/build/NativeBuildEffects R)].
     src = local (OwnedStr R).empty
     defer src.deinit ()
@@ -456,13 +456,13 @@ private runMarkdownRenderer = fun
         out.appendSlice ((@rendered.toc).slice ())
     out
 
-private copyFileIfChanged = fun ctx: ptr $R (/build/BuildCtx R), src: ptr $Rs slice U8, dst: ptr $Rd slice U8 -> Bool
+private copyFileIfChanged = fun ctx: ptr $R (/build/BuildCtx R), src: str $Rs, dst: str $Rd -> Bool
     with [/mem/Read Rs, /mem/Read Rd, ...(/build/NativeBuildEffects R)].
         data = /fs/readFile R src
         defer when data.len > 0. /mem/free data
         ctx.writeFileIfChanged dst data
 
-private findAndCopySidecar = fun ctx: ptr $R (/build/BuildCtx R), sidecars_root: ptr $Rs slice U8, pg_dst_dir: ptr $Rd slice U8, name: ptr $Rn slice U8 -> ()
+private findAndCopySidecar = fun ctx: ptr $R (/build/BuildCtx R), sidecars_root: str $Rs, pg_dst_dir: str $Rd, name: str $Rn -> ()
     with [/mem/Read Rs, /mem/Read Rd, /mem/Read Rn, ...(/build/NativeBuildEffects R)].
         s_root = /fs/pathJoin R sidecars_root name
         defer when s_root.len > 0. /mem/free s_root
@@ -541,7 +541,7 @@ private buildWasmInternal = fun ctx: ptr $R (/build/BuildCtx R), default_no_wasm
 public buildWasm = fun ctx: ptr $R (/build/BuildCtx R) -> () with (/build/NativeBuildEffects R).
     buildWasmInternal ctx false
 
-private buildPlaygroundSidecarsAndJs = fun ctx: ptr $R (/build/BuildCtx R), pg_dir: ptr $Rp slice U8, regen_examples: Bool -> ()
+private buildPlaygroundSidecarsAndJs = fun ctx: ptr $R (/build/BuildCtx R), pg_dir: str $Rp, regen_examples: Bool -> ()
     with [/mem/Read Rp, ...(/build/NativeBuildEffects R)].
         /fs/mkdir R pg_dir
 
@@ -609,7 +609,7 @@ private buildPlaygroundSidecarsAndJs = fun ctx: ptr $R (/build/BuildCtx R), pg_d
             findAndCopySidecar ctx (sidecars_root.slice ()) pg_dir sidecar_names[sci]
             sci <- sci + 1
 
-private replaceAll = fun R: Region, input: ptr $Rs slice U8, from_s: ptr $Rf slice U8, to_s: ptr $Rt slice U8 -> OwnedStr R
+private replaceAll = fun R: Region, input: str $Rs, from_s: str $Rf, to_s: str $Rt -> OwnedStr R
     with [/mem/Read Rs, /mem/Read Rf, /mem/Read Rt, /mem/ReadWrite R, /mem/Alloc R, /ctrl/Err].
         out = local (OwnedStr R).empty
         when from_s.len == 0.
@@ -638,7 +638,7 @@ private resolveLicensePath = fun ctx: ptr $R (/build/BuildCtx R) -> OwnedStr R w
         out.appendSlice (lic_up.slice ())
     out
 
-private appendHtmlEscaped = fun out: ptr $Ro (OwnedStr $R), text: ptr $Rs slice U8 -> ()
+private appendHtmlEscaped = fun out: ptr $Ro (OwnedStr $R), text: str $Rs -> ()
     with [/mem/ReadWrite Ro, /mem/Read Rs, /mem/ReadWrite R, /mem/Alloc R, /ctrl/Err].
         i = local USize 0
         while i < text.len.
@@ -652,11 +652,11 @@ private appendHtmlEscaped = fun out: ptr $Ro (OwnedStr $R), text: ptr $Rs slice 
 private appendSiteHeadAndHeader = fun
     ctx: ptr $R (/build/BuildCtx R)
     out: ptr $Ro (OwnedStr R)
-    title: ptr $Rt slice U8
-    root: ptr $Rr slice U8
-    active_nav: ptr $Ra slice U8
-    extra_css: ptr $Rc slice U8
-    body_class: ptr $Rb slice U8
+    title: str $Rt
+    root: str $Rr
+    active_nav: str $Ra
+    extra_css: str $Rc
+    body_class: str $Rb
 -> () with [
     /mem/ReadWrite Ro
     /mem/Read Rt
@@ -712,7 +712,7 @@ private appendSiteHeadAndHeader = fun
 
     out.appendSlice (hdr.slice ())
 
-private appendSiteFooter = fun ctx: ptr $R (/build/BuildCtx R), out: ptr $Ro (OwnedStr R), root: ptr $Rr slice U8
+private appendSiteFooter = fun ctx: ptr $R (/build/BuildCtx R), out: ptr $Ro (OwnedStr R), root: str $Rr
 -> () with [/mem/ReadWrite Ro, /mem/Read Rr, ...(/build/NativeBuildEffects R)].
     tpl_p = local ctx.path "web/footer.html"
     defer tpl_p.deinit ()
@@ -723,7 +723,7 @@ private appendSiteFooter = fun ctx: ptr $R (/build/BuildCtx R), out: ptr $Ro (Ow
     defer ftr.deinit ()
     out.appendSlice (ftr.slice ())
 
-private replaceInPlace = fun s: ptr $Rp (OwnedStr $R), from_s: ptr $Rf slice U8, to_s: ptr $Rt slice U8 -> ()
+private replaceInPlace = fun s: ptr $Rp (OwnedStr $R), from_s: str $Rf, to_s: str $Rt -> ()
     with [/mem/Read Rf, /mem/Read Rt, /mem/ReadWrite Rp, /mem/ReadWrite R, /mem/Alloc R, /ctrl/Err].
         next = local replaceAll R (s.slice ()) from_s to_s
         defer next.deinit ()
@@ -732,12 +732,12 @@ private replaceInPlace = fun s: ptr $Rp (OwnedStr $R), from_s: ptr $Rf slice U8,
 
 private renderMarkdownPage = fun
     ctx: ptr $R (/build/BuildCtx R)
-    out_path: ptr R slice U8
-    pg_dir: ptr R slice U8
-    title: ptr 'Constant slice U8
-    root: ptr 'Constant slice U8
-    active_nav: ptr 'Constant slice U8
-    md_rel_path: ptr 'Constant slice U8
+    out_path: str R
+    pg_dir: str R
+    title: str 'Constant
+    root: str 'Constant
+    active_nav: str 'Constant
+    md_rel_path: str 'Constant
 -> () with (/build/NativeBuildEffects R).
     src_p = local ctx.path md_rel_path
     defer src_p.deinit ()
@@ -757,14 +757,14 @@ private renderMarkdownPage = fun
 
 private renderDocPage = fun
     ctx: ptr $R (/build/BuildCtx R)
-    out_path: ptr R slice U8
-    pg_dir: ptr R slice U8
-    title: ptr 'Constant slice U8
-    root: ptr 'Constant slice U8
-    active_nav: ptr 'Constant slice U8
-    toc_label: ptr 'Constant slice U8
+    out_path: str R
+    pg_dir: str R
+    title: str 'Constant
+    root: str 'Constant
+    active_nav: str 'Constant
+    toc_label: str 'Constant
     toc_depth: USize
-    md_rel_path: ptr 'Constant slice U8
+    md_rel_path: str 'Constant
 -> () with (/build/NativeBuildEffects R).
     src_p = local ctx.path md_rel_path
     defer src_p.deinit ()
@@ -879,7 +879,7 @@ private rewriteStdMdLinks = fun html: ptr $Rp (OwnedStr $R), is_index: Bool -> (
         html.clear ()
         html.appendSlice (out.slice ())
 
-private renderStdDocPages = fun ctx: ptr $R (/build/BuildCtx R), docs_dir: ptr $Rd slice U8 -> ()
+private renderStdDocPages = fun ctx: ptr $R (/build/BuildCtx R), docs_dir: str $Rd -> ()
     with [/mem/Read Rd, ...(/build/NativeBuildEffects R)].
         std_src_dir = local ctx.path "../docs/base"
         defer std_src_dir.deinit ()
@@ -1023,13 +1023,13 @@ private rewriteKitPageMdLinks = fun html: ptr $Rp (OwnedStr $R), is_guide: Bool 
 
 private renderGroutMarkdownDoc = fun
     ctx: ptr $R (/build/BuildCtx R)
-    out_path: ptr R slice U8
-    pg_dir: ptr R slice U8
-    title: ptr 'Constant slice U8
-    root: ptr 'Constant slice U8
-    toc_label: ptr 'Constant slice U8
+    out_path: str R
+    pg_dir: str R
+    title: str 'Constant
+    root: str 'Constant
+    toc_label: str 'Constant
     is_guide: Bool
-    md_rel_path: ptr 'Constant slice U8
+    md_rel_path: str 'Constant
 -> () with (/build/NativeBuildEffects R).
     src_p = local ctx.path md_rel_path
     defer src_p.deinit ()
@@ -1079,8 +1079,8 @@ private renderGroutMarkdownDoc = fun
 
 private renderGroutDocPages = fun
     ctx: ptr $R (/build/BuildCtx R)
-    docs_dir: ptr $Rd slice U8
-    pg_dir: ptr R slice U8
+    docs_dir: str $Rd
+    pg_dir: str R
 -> () with [/mem/Read Rd, ...(/build/NativeBuildEffects R)].
     grout_src_dir = local ctx.path "../docs/grout"
     defer grout_src_dir.deinit ()
@@ -1252,13 +1252,13 @@ private rewriteSlatePageMdLinks = fun html: ptr $Rp (OwnedStr $R), page_kind: US
 
 private renderSlateMarkdownDoc = fun
     ctx: ptr $R (/build/BuildCtx R)
-    out_path: ptr R slice U8
-    pg_dir: ptr R slice U8
-    title: ptr 'Constant slice U8
-    root: ptr 'Constant slice U8
-    toc_label: ptr 'Constant slice U8
+    out_path: str R
+    pg_dir: str R
+    title: str 'Constant
+    root: str 'Constant
+    toc_label: str 'Constant
     page_kind: USize
-    md_rel_path: ptr 'Constant slice U8
+    md_rel_path: str 'Constant
 -> () with (/build/NativeBuildEffects R).
     src_p = local ctx.path md_rel_path
     defer src_p.deinit ()
@@ -1310,8 +1310,8 @@ private renderSlateMarkdownDoc = fun
 
 private stageSlateWebDemo = fun
     ctx: ptr $R (/build/BuildCtx R)
-    slate_out_dir: ptr $Rs slice U8
-    pg_dir: ptr $Rp slice U8
+    slate_out_dir: str $Rs
+    pg_dir: str $Rp
 -> () with [/mem/Read Rs, /mem/Read Rp, ...(/build/NativeBuildEffects R)].
     demo_dir = /fs/pathJoin R slate_out_dir "demo"
     defer when demo_dir.len > 0. /mem/free demo_dir
@@ -1426,8 +1426,8 @@ private stageSlateWebDemo = fun
 
 private renderSlateDocPages = fun
     ctx: ptr $R (/build/BuildCtx R)
-    docs_dir: ptr $Rd slice U8
-    pg_dir: ptr R slice U8
+    docs_dir: str $Rd
+    pg_dir: str R
 -> () with [/mem/Read Rd, ...(/build/NativeBuildEffects R)].
     slate_src_dir = local ctx.path "../docs/slate"
     defer slate_src_dir.deinit ()
@@ -1548,7 +1548,7 @@ private renderSlateDocPages = fun
                 _ = ctx.writeFileIfChanged out_p (out.slice ())
         i <- i + 1
 
-private renderPlaygroundPage = fun ctx: ptr $R (/build/BuildCtx R), pg_dir: ptr $Rp slice U8 -> ()
+private renderPlaygroundPage = fun ctx: ptr $R (/build/BuildCtx R), pg_dir: str $Rp -> ()
     with [/mem/Read Rp, ...(/build/NativeBuildEffects R)].
         ctrl_p = local ctx.path "playground/controls.md"
         defer ctrl_p.deinit ()
@@ -1755,14 +1755,14 @@ public buildSite = fun ctx: ptr $R (/build/BuildCtx R) -> () with (/build/Native
         buildWasmInternal ctx false
     buildSitePagesAndAssets ctx true
 
-private pathDirname = fun p: ptr $Rp slice U8 -> ptr Rp slice U8 with [/mem/Read Rp].
+private pathDirname = fun p: str $Rp -> str Rp with [/mem/Read Rp].
     i = local p.len
     while i > 0.
         i <- i - 1
         when p[i] == '/'. return p[0 ..< i]
     p[0 ..< 0]
 
-private resolveRelPath = fun R: Region, base_dir: ptr $Rb slice U8, rel: ptr $Rr slice U8 -> OwnedStr R
+private resolveRelPath = fun R: Region, base_dir: str $Rb, rel: str $Rr -> OwnedStr R
     with [/mem/Read Rb, /mem/Read Rr, /mem/ReadWrite R, /mem/Alloc R, /ctrl/Err].
         segs = local (/mem/ArrayList R (OwnedStr R)).empty
         defer deinitOwnedList @segs
@@ -1813,7 +1813,7 @@ private resolveRelPath = fun R: Region, base_dir: ptr $Rb slice U8, rel: ptr $Rr
             i <- i + 1
         out
 
-private htmlHasId = fun html: ptr $Rh slice U8, frag: ptr $Rf slice U8 -> Bool
+private htmlHasId = fun html: str $Rh, frag: str $Rf -> Bool
     with [/mem/Read Rh, /mem/Read Rf].
         pos = local USize 0
         while pos < html.len.
@@ -1826,7 +1826,7 @@ private htmlHasId = fun html: ptr $Rh slice U8, frag: ptr $Rf slice U8 -> Bool
             else break
         false
 
-private validateStaticSite = fun ctx: ptr $R (/build/BuildCtx R), site_dir: ptr $Rs slice U8 -> ()
+private validateStaticSite = fun ctx: ptr $R (/build/BuildCtx R), site_dir: str $Rs -> ()
     with [/mem/Read Rs, ...(/build/NativeBuildEffects R)].
         ctx.log "Running pure-Tess static site HTML, preview, anchor & link validation"
         required = local [
@@ -2087,7 +2087,7 @@ private deinitOwnedList = fun list: ptr $Rl (/mem/ArrayList $R (OwnedStr R)) -> 
             i <- i + 1
         list.deinit ()
 
-private mixFileStat = fun h: U64, path: ptr $Rp slice U8 -> U64
+private mixFileStat = fun h: U64, path: str $Rp -> U64
     with [/mem/Read Rp, /fs/FsRead $R].
         cur = local h
         i = local USize 0
@@ -2108,9 +2108,9 @@ private mixFileStat = fun h: U64, path: ptr $Rp slice U8 -> U64
 private mixDirStats = fun
     ctx: ptr $R (/build/BuildCtx R)
     h: U64
-    dir: ptr $Rd slice U8
-    ext: ptr $Re slice U8
-    skip_basename: ptr $Rs slice U8
+    dir: str $Rd
+    ext: str $Re
+    skip_basename: str $Rs
 -> U64 with [/mem/Read Rd, /mem/Read Re, /mem/Read Rs, ...(/build/NativeBuildEffects R)].
     files = local (/mem/ArrayList R (OwnedStr R)).empty
     defer deinitOwnedList @files
@@ -2235,9 +2235,9 @@ private snapshotServeStamps = fun ctx: ptr $R (/build/BuildCtx R) -> ServeStamps
 private dirNewerThan = fun
     ctx: ptr $R (/build/BuildCtx R)
     out_mtime: I128
-    dir: ptr $Rd slice U8
-    ext: ptr $Re slice U8
-    skip_basename: ptr $Rs slice U8
+    dir: str $Rd
+    ext: str $Re
+    skip_basename: str $Rs
 -> Bool with [/mem/Read Rd, /mem/Read Re, /mem/Read Rs, ...(/build/NativeBuildEffects R)].
     files = local (/mem/ArrayList R (OwnedStr R)).empty
     defer deinitOwnedList @files
@@ -2253,7 +2253,7 @@ private dirNewerThan = fun
         i <- i + 1
     false
 
-private isWasmStale = fun ctx: ptr $R (/build/BuildCtx R), out_wasm: ptr $Ro slice U8 -> Bool
+private isWasmStale = fun ctx: ptr $R (/build/BuildCtx R), out_wasm: str $Ro -> Bool
     with [/mem/Read Ro, ...(/build/NativeBuildEffects R)].
         when ctx.optionBool "force" false or ctx.optionBool "rebuild-wasm" false. return true
         out_st_opt : opt /fs/FileStat = (/fs/stat R out_wasm) catch null

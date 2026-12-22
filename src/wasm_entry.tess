@@ -91,7 +91,7 @@ private HoverSnapshot = newtype struct {
             self.cdb.deinit ()
 
 private g_alloc : /mem/WasmAllocator = shared /mem/WasmAllocator.empty
-private g_slots : array 4 SlotBuf = shared [SlotBuf{}, SlotBuf{}, SlotBuf{}, SlotBuf{}]
+private g_slots : array _ SlotBuf = shared [SlotBuf{}, SlotBuf{}, SlotBuf{}, SlotBuf{}]
 private g_snapshot : opt ptr 'Shared HoverSnapshot = shared null
 
 ;;; Pure in-memory `SourceLoader` handler — base `.tess` modules live in `cdb.virtual_modules`,
@@ -141,7 +141,7 @@ private setResultMove = fun
     g_slots[idx].buf.deinit ()
     g_slots[idx].buf <- buf_val
 
-private inputSlice = fun src_ptr: USize, src_len: USize -> ptr 'Shared slice U8.
+private inputSlice = fun src_ptr: USize, src_len: USize -> str 'Shared.
     when src_ptr == 0 or src_len == 0.
         return /mem/emptySlice 'Shared U8
     /unsafe/eraseAction. do
@@ -152,7 +152,7 @@ private inputSlice = fun src_ptr: USize, src_len: USize -> ptr 'Shared slice U8.
 
 private writeJsonStr = fun
     out: ptr $Ro (/mem/ArrayList 'Shared U8)
-    s: ptr $Rs slice U8
+    s: str $Rs
 -> () with [/mem/ReadWrite Ro, /mem/ReadWrite 'Shared, /mem/Alloc 'Shared, /mem/Read Rs, /ctrl/Err].
     /json/writeStringBuf out s
 
@@ -163,7 +163,7 @@ private writeU64Dec = fun
     w = /io/arrayListWriter out
     w.writeUInt v
 
-private severityName = fun sev: dg/Severity -> ptr 'Constant slice U8.
+private severityName = fun sev: dg/Severity -> str 'Constant.
     match sev.
         .debug => "debug"
         .note => "note"
@@ -213,7 +213,7 @@ private writeDiagnosticJson = fun
 private renderDiagListHuman = fun
     cdb: ptr $Rdb (db/CompilerDb 'Shared)
     dlist: ptr $Rdl (dg/DiagList 'Shared)
-    stage: ptr 'Constant slice U8
+    stage: str 'Constant
     out: ptr $Ro (/mem/ArrayList 'Shared U8)
 -> () with [
     /mem/Read Rdb
@@ -238,8 +238,8 @@ private renderDiagListHuman = fun
 private writeErrorMeta = fun
     cdb: ptr $Rdb (db/CompilerDb 'Shared)
     dlist: ptr $Rdl (dg/DiagList 'Shared)
-    stage: ptr 'Constant slice U8
-    fallback_msg: ptr 'Constant slice U8
+    stage: str 'Constant
+    fallback_msg: str 'Constant
     out: ptr $Ro (/mem/ArrayList 'Shared U8)
 -> () with [
     /mem/Read Rdb
@@ -267,8 +267,8 @@ private writeErrorMeta = fun
     out.appendSlice "]}"
 
 private writeInternalError = fun
-    stage: ptr 'Constant slice U8
-    msg: ptr 'Constant slice U8
+    stage: str 'Constant
+    msg: str 'Constant
 -> () with [/mem/ReadWrite 'Shared, /mem/Alloc 'Shared].
     do
         diag_buf = local (/mem/ArrayList 'Shared U8).empty
@@ -319,7 +319,7 @@ private coreHasGpuStage = fun
         i <- i + 1
     false
 
-private archTagName = fun a: tgt/Arch -> ptr 'Constant slice U8.
+private archTagName = fun a: tgt/Arch -> str 'Constant.
     match a.
         .wasm32 => "wasm32"
         .x86_64 => "x86_64"
@@ -327,13 +327,13 @@ private archTagName = fun a: tgt/Arch -> ptr 'Constant slice U8.
         .spirv32 => "spirv32"
         .spirv64 => "spirv64"
 
-private shaderStageName = fun st: mmod/ShaderStage -> ptr 'Constant slice U8.
+private shaderStageName = fun st: mmod/ShaderStage -> str 'Constant.
     match st.
         .vertex => "vertex"
         .fragment => "fragment"
         .compute => "compute"
 
-private storageClassName = fun sc: mmod/GpuStorageClass -> ptr 'Constant slice U8.
+private storageClassName = fun sc: mmod/GpuStorageClass -> str 'Constant.
     match sc.
         .uniform => "uniform"
         .uniform_constant => "uniform_constant"
@@ -343,7 +343,7 @@ private storageClassName = fun sc: mmod/GpuStorageClass -> ptr 'Constant slice U
         .input => "input"
         .output => "output"
 
-private gpuBuiltinName = fun bi: mmod/GpuBuiltin -> ptr 'Constant slice U8.
+private gpuBuiltinName = fun bi: mmod/GpuBuiltin -> str 'Constant.
     match bi.
         .position => "position"
         .frag_coord => "frag_coord"
@@ -355,7 +355,7 @@ private gpuBuiltinName = fun bi: mmod/GpuBuiltin -> ptr 'Constant slice U8.
         .num_workgroups => "num_workgroups"
         .local_invocation_index => "local_invocation_index"
 
-private boundaryReprName = fun br: abi/BoundaryRepr -> ptr 'Constant slice U8.
+private boundaryReprName = fun br: abi/BoundaryRepr -> str 'Constant.
     match br.
         .void_rep => "void"
         .scalar _ => "scalar"
@@ -363,7 +363,7 @@ private boundaryReprName = fun br: abi/BoundaryRepr -> ptr 'Constant slice U8.
         .flat_mem _ => "flat_mem"
         .indirect_mem => "indirect_mem"
 
-private valTypeName = fun vt: enc/ValType -> ptr 'Constant slice U8.
+private valTypeName = fun vt: enc/ValType -> str 'Constant.
     match vt.
         .i32 => "i32"
         .i64 => "i64"
@@ -375,7 +375,7 @@ private valTypeName = fun vt: enc/ValType -> ptr 'Constant slice U8.
         .ref_cont _ => "ref_cont"
         .ref_null_cont _ => "ref_null_cont"
 
-private typeKindFallbackName = fun k: mty/MirTypeKind -> ptr 'Constant slice U8.
+private typeKindFallbackName = fun k: mty/MirTypeKind -> str 'Constant.
     match k.
         .unit => "unit"
         .never => "never"
@@ -568,9 +568,9 @@ private resolveMemExportName = fun
         writeU64Dec out (U64 (target_mid.raw ()))
 
 private classifyImportHandler = fun
-    mname: ptr $Rm slice U8
-    sname: ptr $Rs slice U8
--> ptr 'Constant slice U8 with [/mem/Read Rm, /mem/Read Rs].
+    mname: str $Rm
+    sname: str $Rs
+-> str 'Constant with [/mem/Read Rm, /mem/Read Rs].
     when /str/eql mname "env" and /str/eql sname "console_log".
         return "console_log"
     unless /str/eql mname "tess_rt".
@@ -860,7 +860,7 @@ private initPlaygroundDb = fun -> db/CompilerDb 'Shared
         cdb
 
 private compileImpl = fun
-    src_text: ptr 'Shared slice U8
+    src_text: str 'Shared
     flags: U32
 -> U32 with [/mem/ReadWrite 'Shared, /mem/Alloc 'Shared, /ctrl/Err].
     verify_mir = flags band flag_no_verify == 0
@@ -1131,7 +1131,7 @@ private compileImpl = fun
     snap_owned <- false
     U32 0
 
-private stageName = fun st: DumpStage -> ptr 'Constant slice U8.
+private stageName = fun st: DumpStage -> str 'Constant.
     match st.
         .tokens => "tokens"
         .cst => "cst"
@@ -1142,7 +1142,7 @@ private stageName = fun st: DumpStage -> ptr 'Constant slice U8.
         .abi => "abi"
 
 private dumpImpl = fun
-    src_text: ptr 'Shared slice U8
+    src_text: str 'Shared
     stage: DumpStage
     flags: U32
 -> U32 with [/mem/ReadWrite 'Shared, /mem/Alloc 'Shared, /ctrl/Err].
@@ -1369,7 +1369,7 @@ private dumpImpl = fun
     U32 0
 
 private buildHoverSnapshot = fun
-    src_text: ptr 'Shared slice U8
+    src_text: str 'Shared
 -> Bool with [/mem/ReadWrite 'Shared, /mem/Alloc 'Shared, /ctrl/Err].
     snap_ptr = /mem/create 'Shared HoverSnapshot
     snap_owned = local true
@@ -1410,7 +1410,7 @@ private buildHoverSnapshot = fun
     true
 
 private hoverImpl = fun
-    src_text: ptr 'Shared slice U8
+    src_text: str 'Shared
     line: U32
     col: U32
 -> U32 with [/mem/ReadWrite 'Shared, /mem/Alloc 'Shared, /ctrl/Err].
