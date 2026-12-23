@@ -16,7 +16,7 @@ permissions:
   deployments: write
 
 env:
-  TESS_TOOLCHAIN: latest
+  TESS_TOOLCHAIN: edge
 
 jobs:
   build-and-deploy:
