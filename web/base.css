@@ -271,6 +271,14 @@ body.page-playground .site-header-inner {
     background: var(--accent-bg);
 }
 
+.nav-kbd {
+    font-size: 10px;
+    padding: 0 4px;
+    margin-left: 3px;
+    border-bottom-width: 1px;
+    color: var(--text-dim);
+}
+
 .nav-link.nav-cta {
     margin-left: 4px;
     color: var(--pink);

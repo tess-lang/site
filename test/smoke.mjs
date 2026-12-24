@@ -350,6 +350,11 @@ public around_inc = fun tok: U32, x: I32 -> I32 with [/ext/HookNext, Log].
     "docs/grout/api/index.html",
     "docs/grout/api/ecs/index.html",
     "docs/grout/api/host/index.html",
+    "docs/mica/api/index.html",
+    "docs/granite/api/index.html",
+    "search/index.html",
+    "search/duckducktess.wasm",
+    "search/search-index.json",
     "playground/index.html",
     "license/index.html",
     "ai-usage/index.html",
@@ -359,6 +364,9 @@ public around_inc = fun tok: U32, x: I32 -> I32 with [/ext/HookNext, Log].
     "assets/base.css",
     "assets/site.css",
     "assets/playground.css",
+    "assets/search.css",
+    "assets/duckducktess.js",
+    "assets/search-ui.js",
     "assets/highlight.js",
     "assets/site.js",
     "assets/logo.svg",
@@ -536,6 +544,73 @@ public around_inc = fun tok: U32, x: I32 -> I32 with [/ext/HookNext, Log].
       const text = fs.readFileSync(scriptPath, "utf8");
       if (!text.includes("tess-lang/tessup") || !text.includes("tess-lang/tess")) {
         fail(`${scriptName} must reference tess-lang/tessup and tess-lang/tess`);
+      }
+    }
+  }
+}
+
+// 6. DuckDuckTess freestanding Wasm search engine + JS API + URL/anchor verification
+{
+  const ddtUrl = pathToFileURL(path.join(siteDir, "assets", "duckducktess.js")).href;
+  const { DuckDuckTess } = await import(ddtUrl);
+  const ddtWasm = fs.readFileSync(path.join(siteDir, "search", "duckducktess.wasm"));
+  const ddtIdx = fs.readFileSync(path.join(siteDir, "search", "search-index.json"));
+  const ddt = await DuckDuckTess.load({ wasmBytes: ddtWasm, indexBytes: ddtIdx });
+
+  if (ddt.entryCount() < 1000) {
+    fail(`duckducktess indexed unexpectedly few entries: ${ddt.entryCount()}`);
+  }
+
+  // Structural type + capability region + effect unification
+  const rRead = ddt.search("ptr $R slice U8 -> ... with [/mem/Read R]", { limit: 30 });
+  if (rRead.mode !== "type" || rRead.hits.length < 5) {
+    fail(`duckducktess region+effect query failed: ${JSON.stringify(rRead).slice(0, 200)}`);
+  }
+
+  const rParse = ddt.search("str $R -> U64", { limit: 15 });
+  if (!rParse.hits.some((h) => h.name === "parseU64")) {
+    fail(`duckducktess 'str $R -> U64' did not return parseU64`);
+  }
+
+  const rMethod = ddt.search("ArrayList $R $T, $T -> ()", { limit: 10 });
+  if (!rMethod.hits.some((h) => h.parent === "ArrayList" && h.name === "append")) {
+    fail(`duckducktess 'ArrayList $R $T, $T -> ()' did not return ArrayList.append`);
+  }
+
+  const rTransmute = ddt.search("with [/unsafe/Transmute]", { limit: 15 });
+  if (rTransmute.mode !== "effect" || rTransmute.hits.length === 0) {
+    fail(`duckducktess effect-only query 'with [/unsafe/Transmute]' returned no hits`);
+  }
+
+  // Verify all 6 ecosystem packages are indexed and resolve cleanly
+  for (const [pkg, q] of [
+    ["base", "ArrayList"],
+    ["grout", "World"],
+    ["slate", "UiContext"],
+    ["mica", "encode"],
+    ["granite", "compileModule"],
+    ["mosaic", "TlsfAllocator"],
+  ]) {
+    const rp = ddt.search(q, { pkg, limit: 5 });
+    if (!rp.hits || rp.hits.length === 0) {
+      fail(`duckducktess missing hits for pkg=${pkg} query='${q}'`);
+      continue;
+    }
+    const top = rp.hits[0];
+    if (pkg === "mosaic") {
+      if (!top.url.startsWith("https://mosaic-engine.dev/api/")) {
+        fail(`mosaic search result URL should point to mosaic-engine.dev/api/, got: ${top.url}`);
+      }
+    } else if (top.url.startsWith("/")) {
+      const [urlPath, frag] = top.url.slice(1).split("#", 2);
+      const htmlPath = path.join(siteDir, urlPath, "index.html");
+      if (!fs.existsSync(htmlPath)) {
+        fail(`duckducktess result URL target missing: ${top.url} (${htmlPath})`);
+      } else if (frag) {
+        const html = fs.readFileSync(htmlPath, "utf8");
+        if (!html.includes(`id="${frag}"`)) {
+          fail(`duckducktess result anchor missing: ${top.url}`);
+        }
       }
     }
   }

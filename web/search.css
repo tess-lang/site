@@ -1,0 +1,399 @@
+/* DuckDuckTess — Type & Effect Search UI styles (Dracula palette, matching base.css & site.css) */
+
+.ddt-main {
+    width: 100%;
+    max-width: 960px;
+    margin: 0 auto;
+    padding: 32px 20px 72px;
+    flex: 1 0 auto;
+}
+
+.ddt-hero {
+    margin-bottom: 22px;
+}
+
+.ddt-hero-top {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 12px;
+    flex-wrap: wrap;
+}
+
+.ddt-title {
+    margin: 0;
+    font-size: 26px;
+    letter-spacing: -0.02em;
+    color: var(--text);
+}
+
+.ddt-title-accent {
+    color: var(--accent);
+}
+
+.ddt-status {
+    font-size: 12.5px;
+    font-family: var(--font-mono);
+    color: var(--text-muted);
+}
+
+.ddt-subtitle {
+    margin: 6px 0 0;
+    font-size: 14.5px;
+    color: var(--text-muted);
+}
+
+.ddt-search-box {
+    position: relative;
+    display: flex;
+    align-items: center;
+    background: var(--bg-elev);
+    border: 1px solid var(--border-strong);
+    border-radius: 8px;
+    padding: 4px 10px 4px 14px;
+    transition: border-color 0.14s ease, box-shadow 0.14s ease;
+}
+
+.ddt-search-box:focus-within {
+    border-color: var(--accent);
+    box-shadow: 0 0 0 3px var(--accent-bg);
+}
+
+.ddt-search-icon {
+    color: var(--text-dim);
+    flex-shrink: 0;
+    margin-right: 10px;
+    font-size: 15px;
+}
+
+.ddt-input {
+    flex: 1 1 auto;
+    min-width: 0;
+    border: 0;
+    background: transparent;
+    color: var(--text);
+    font-family: var(--font-mono);
+    font-size: 15px;
+    padding: 10px 4px;
+    outline: none;
+}
+
+.ddt-input::placeholder {
+    color: var(--text-dim);
+}
+
+.ddt-clear-btn {
+    appearance: none;
+    border: 0;
+    background: transparent;
+    color: var(--text-dim);
+    cursor: pointer;
+    padding: 4px 8px;
+    border-radius: 4px;
+    font-size: 14px;
+}
+
+.ddt-clear-btn:hover {
+    color: var(--text);
+    background: var(--bg-hover);
+}
+
+.ddt-examples {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+    margin-top: 10px;
+}
+
+.ddt-examples-label {
+    font-size: 12px;
+    color: var(--text-dim);
+    margin-right: 2px;
+}
+
+.ddt-example-chip {
+    appearance: none;
+    border: 1px solid var(--border-strong);
+    background: var(--bg-elev);
+    color: var(--cyan);
+    font-family: var(--font-mono);
+    font-size: 12px;
+    padding: 3px 8px;
+    border-radius: 5px;
+    cursor: pointer;
+    transition: background 0.12s ease, border-color 0.12s ease;
+}
+
+.ddt-example-chip:hover {
+    background: var(--bg-hover);
+    border-color: var(--accent);
+}
+
+.ddt-filters {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    margin: 18px 0 14px;
+    padding-bottom: 12px;
+    border-bottom: 1px solid var(--border-strong);
+}
+
+.ddt-chip-group {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 5px;
+}
+
+.ddt-filter-btn {
+    appearance: none;
+    border: 1px solid var(--border-strong);
+    background: var(--bg-elev);
+    color: var(--text-muted);
+    font-family: var(--font-sans);
+    font-size: 12.5px;
+    font-weight: 500;
+    padding: 4px 10px;
+    border-radius: 999px;
+    cursor: pointer;
+    transition: background 0.12s ease, color 0.12s ease, border-color 0.12s ease;
+}
+
+.ddt-filter-btn:hover {
+    color: var(--text);
+    background: var(--bg-hover);
+}
+
+.ddt-filter-btn.active {
+    background: var(--accent-bg);
+    border-color: var(--accent);
+    color: var(--accent-strong);
+}
+
+.ddt-meta-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    font-size: 12.5px;
+    color: var(--text-muted);
+    margin-bottom: 10px;
+}
+
+.ddt-results {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+
+.ddt-card {
+    display: block;
+    background: var(--bg-elev);
+    border: 1px solid var(--border-strong);
+    border-radius: 7px;
+    padding: 12px 15px;
+    color: var(--text);
+    text-decoration: none;
+    transition: border-color 0.12s ease, background 0.12s ease;
+}
+
+.ddt-card:hover,
+.ddt-card.selected {
+    background: var(--bg-hover);
+    border-color: var(--accent);
+    text-decoration: none;
+}
+
+.ddt-card-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    flex-wrap: wrap;
+    margin-bottom: 6px;
+}
+
+.ddt-card-title {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    flex-wrap: wrap;
+    min-width: 0;
+}
+
+.ddt-symbol {
+    font-family: var(--font-mono);
+    font-weight: 600;
+    font-size: 14.5px;
+    color: var(--cyan);
+}
+
+.ddt-module {
+    font-family: var(--font-mono);
+    font-size: 12px;
+    color: var(--text-dim);
+}
+
+.ddt-badges {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    flex-shrink: 0;
+}
+
+.ddt-badge {
+    font-family: var(--font-mono);
+    font-size: 11px;
+    padding: 1px 7px;
+    border-radius: 999px;
+    border: 1px solid var(--border-strong);
+    color: var(--text-muted);
+    background: var(--bg);
+}
+
+.ddt-badge-pkg-base { color: var(--ok); border-color: rgba(80, 250, 123, 0.35); }
+.ddt-badge-pkg-grout { color: var(--cyan); border-color: rgba(139, 233, 253, 0.35); }
+.ddt-badge-pkg-slate { color: var(--pink); border-color: rgba(255, 121, 198, 0.35); }
+.ddt-badge-pkg-mica { color: var(--warn); border-color: rgba(255, 184, 108, 0.35); }
+.ddt-badge-pkg-granite { color: var(--accent-strong); border-color: rgba(189, 147, 249, 0.4); }
+.ddt-badge-pkg-mosaic { color: #f1fa8c; border-color: rgba(241, 250, 140, 0.35); }
+
+.ddt-badge-reason {
+    color: var(--accent-strong);
+    background: var(--accent-bg);
+    border-color: rgba(189, 147, 249, 0.35);
+}
+
+.ddt-sig {
+    margin: 0;
+    padding: 7px 10px;
+    border-radius: 5px;
+    background: var(--bg);
+    border: 1px solid var(--border);
+    font-family: var(--font-mono);
+    font-size: 12.5px;
+    line-height: 1.5;
+    overflow-x: auto;
+    white-space: pre-wrap;
+    word-break: break-word;
+}
+
+.ddt-summary {
+    margin: 7px 0 0;
+    font-size: 13.5px;
+    color: var(--text-muted);
+    line-height: 1.45;
+}
+
+.ddt-empty {
+    padding: 36px 20px;
+    text-align: center;
+    color: var(--text-muted);
+    background: var(--bg-elev);
+    border: 1px dashed var(--border-strong);
+    border-radius: 8px;
+}
+
+.ddt-help {
+    margin-top: 26px;
+    background: var(--bg-elev);
+    border: 1px solid var(--border-strong);
+    border-radius: 8px;
+    padding: 12px 16px;
+    font-size: 13.5px;
+}
+
+.ddt-help summary {
+    cursor: pointer;
+    font-weight: 600;
+    color: var(--text);
+}
+
+.ddt-help-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+    gap: 10px 18px;
+    margin-top: 12px;
+}
+
+.ddt-help-item code {
+    color: var(--cyan);
+}
+
+.ddt-help-item p {
+    margin: 3px 0 0;
+    font-size: 12.5px;
+    color: var(--text-muted);
+}
+
+/* Global Ctrl+K Quick-Search Modal */
+
+.ddt-modal-backdrop {
+    position: fixed;
+    inset: 0;
+    z-index: 200;
+    background: rgba(14, 15, 22, 0.72);
+    backdrop-filter: blur(3px);
+    display: flex;
+    align-items: flex-start;
+    justify-content: center;
+    padding: 10vh 16px 24px;
+}
+
+.ddt-modal-backdrop[hidden] {
+    display: none;
+}
+
+.ddt-modal {
+    width: 100%;
+    max-width: 720px;
+    max-height: 76vh;
+    display: flex;
+    flex-direction: column;
+    background: var(--bg-elev);
+    border: 1px solid var(--border-strong);
+    border-radius: 10px;
+    box-shadow: 0 22px 54px rgba(0, 0, 0, 0.55);
+    overflow: hidden;
+}
+
+.ddt-modal-head {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 10px 14px;
+    border-bottom: 1px solid var(--border-strong);
+}
+
+.ddt-modal-input {
+    flex: 1 1 auto;
+    border: 0;
+    background: transparent;
+    color: var(--text);
+    font-family: var(--font-mono);
+    font-size: 14.5px;
+    padding: 6px 2px;
+    outline: none;
+}
+
+.ddt-modal-body {
+    flex: 1 1 auto;
+    overflow-y: auto;
+    padding: 8px;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+}
+
+.ddt-modal-foot {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 8px 14px;
+    border-top: 1px solid var(--border-strong);
+    font-size: 12px;
+    color: var(--text-dim);
+}

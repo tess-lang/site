@@ -1,0 +1,81 @@
+;;; Freestanding `wasm32` entrypoint for the `duckducktess` type- and effect-signature search engine.
+;;; Compiles to zero-import `duckducktess.wasm` for instant client-side search on `tess-lang.dev`.
+
+sch = /tess/search/schema
+eng = /tess/search/engine
+
+private g_alloc : /mem/WasmAllocator = shared /mem/WasmAllocator.empty
+private g_index : sch/SearchIndex 'Shared = shared (sch/SearchIndex 'Shared).empty
+private g_result : /mem/ArrayList 'Shared U8 = shared (/mem/ArrayList 'Shared U8).empty
+
+private sliceFromPtr = fun p: USize, n: USize -> str 'Shared.
+    when p == 0 or n == 0.
+        return /mem/emptySlice 'Shared U8
+    /unsafe/eraseAction. do
+        raw : ptr 'Shared buffer U8 = /refl/bitCast p
+        raw[0 ..< n]
+
+;;; Allocate `len` bytes in linear memory for host-to-Wasm string/index transfer.
+public ddt_alloc = fun len: USize -> USize with [/mem/ReadWrite 'Shared].
+    when len == 0. return USize 0
+    match (@g_alloc).allocRaw len 16.
+        val sl => /unsafe/eraseAction. /refl/bitCast USize sl.ptr
+        null => USize 0
+
+;;; Release a buffer previously allocated by `ddt_alloc`.
+public ddt_free = fun p: USize, len: USize -> () with [/mem/ReadWrite 'Shared].
+    when p == 0 or len == 0. return ()
+    sl = /unsafe/eraseAction. do
+        raw : ptr 'Shared buffer U8 = /refl/bitCast p
+        raw[0 ..< len]
+    (@g_alloc).freeRaw sl 16
+
+;;; Parse a `search-index.json` payload into the in-memory `SearchIndex`, returning total loaded entries.
+public ddt_load_index = fun ptr_in: USize, len_in: USize -> U32 with [/mem/ReadWrite 'Shared].
+    (@g_alloc).run fun.
+        (@g_index).clear ()
+        (@g_result).clear ()
+        raw = sliceFromPtr ptr_in len_in
+        when raw.len == 0. return U32 0
+        added = ((@g_index).loadJson raw) catch return U32 0
+        /instr/castWrap U32 added
+
+;;; Return the number of entries currently indexed in memory.
+public ddt_entry_count = fun -> U32 with [/mem/Read 'Shared].
+    /instr/castWrap U32 ((@g_index).entryCount ())
+
+;;; Pointer to the UTF-8 JSON result buffer populated by `ddt_search`.
+public ddt_result_ptr = fun -> USize with [/mem/Read 'Shared].
+    sl = (@g_result).slice ()
+    when sl.len == 0. return USize 0
+    /unsafe/eraseAction. /refl/bitCast USize sl.ptr
+
+;;; Byte length of the UTF-8 JSON result buffer populated by `ddt_search`.
+public ddt_result_len = fun -> USize with [/mem/Read 'Shared].
+    (@g_result).len ()
+
+;;; Run a `duckducktess` query and write the JSON response into the result buffer (`0` = ok, `1` = error).
+public ddt_search = fun
+    q_ptr: USize
+    q_len: USize
+    pkg_ptr: USize
+    pkg_len: USize
+    kind_ptr: USize
+    kind_len: USize
+    limit: U32
+-> U32 with [/mem/ReadWrite 'Shared].
+    (@g_alloc).run fun.
+        (@g_result).clear ()
+        q_s = sliceFromPtr q_ptr q_len
+        pkg_s = sliceFromPtr pkg_ptr pkg_len
+        kind_s = sliceFromPtr kind_ptr kind_len
+        kind_opt = if kind_s.len > 0. sch/parseEntryKind kind_s else null
+        lim : USize = if limit > 0. USize limit else USize 50
+        ok = local true
+        do
+            res = local eng/searchIndex 'Shared (@g_index) q_s pkg_s kind_opt lim
+            defer res.deinit ()
+            eng/formatResultJson (@g_index) @res q_s (@g_result)
+        where
+            /ctrl/Unwind _ => ok <- false
+        if ok. U32 0 else U32 1

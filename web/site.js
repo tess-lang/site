@@ -465,6 +465,191 @@ function initDocsSidebar() {
   updateActive();
 }
 
+function initQuickSearchModal() {
+  // Dedicated `/search/` page has its own full search UI; skip modal there.
+  if (document.getElementById("ddt-input")) return;
+  const rootPrefix = document.body.dataset.siteRoot || "./";
+  const searchBase = `${rootPrefix}search/`;
+
+  // Ensure search modal CSS is available once opened.
+  let cssLoaded = false;
+  let backdrop = null;
+  let inputEl = null;
+  let bodyEl = null;
+  let fullLink = null;
+  let engine = null;
+  let hits = [];
+  let sel = -1;
+
+  const esc = (s) =>
+    String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+
+  const resolveUrl = (u) => {
+    if (!u) return "#";
+    if (u.startsWith("http://") || u.startsWith("https://")) return u;
+    return u.startsWith("/") ? `${rootPrefix}${u.slice(1)}` : u;
+  };
+
+  const ensureModal = () => {
+    if (!cssLoaded) {
+      cssLoaded = true;
+      const link = document.createElement("link");
+      link.rel = "stylesheet";
+      link.href = `${rootPrefix}assets/search.css`;
+      document.head.appendChild(link);
+    }
+    if (backdrop) return;
+
+    backdrop = document.createElement("div");
+    backdrop.className = "ddt-modal-backdrop";
+    backdrop.hidden = true;
+    backdrop.innerHTML = `
+      <div class="ddt-modal" role="dialog" aria-modal="true" aria-label="DuckDuckTess Search">
+        <div class="ddt-modal-head">
+          <span class="ddt-search-icon" aria-hidden="true">⌕</span>
+          <input class="ddt-modal-input" type="search" spellcheck="false" autocomplete="off"
+                 placeholder="Search name, type, or effect (e.g. ptr $R slice U8 -> ... with [/mem/Read R])" />
+          <kbd>Esc</kbd>
+        </div>
+        <div class="ddt-modal-body">
+          <div class="ddt-empty">Loading DuckDuckTess…</div>
+        </div>
+        <div class="ddt-modal-foot">
+          <span><kbd>↑</kbd> <kbd>↓</kbd> navigate · <kbd>Enter</kbd> open</span>
+          <a class="ddt-full-link" href="${searchBase}">Open full search ↗</a>
+        </div>
+      </div>
+    `;
+    document.body.appendChild(backdrop);
+
+    inputEl = backdrop.querySelector(".ddt-modal-input");
+    bodyEl = backdrop.querySelector(".ddt-modal-body");
+    fullLink = backdrop.querySelector(".ddt-full-link");
+
+    backdrop.addEventListener("click", (e) => {
+      if (e.target === backdrop) closeModal();
+    });
+
+    let timer = null;
+    inputEl.addEventListener("input", () => {
+      const q = inputEl.value.trim();
+      fullLink.href = q ? `${searchBase}?q=${encodeURIComponent(q)}` : searchBase;
+      if (timer !== null) clearTimeout(timer);
+      timer = setTimeout(() => {
+        timer = null;
+        runModalSearch();
+      }, 35);
+    });
+
+    inputEl.addEventListener("keydown", (e) => {
+      if (e.key === "ArrowDown" && hits.length > 0) {
+        e.preventDefault();
+        sel = (sel + 1) % hits.length;
+        updateModalSel();
+      } else if (e.key === "ArrowUp" && hits.length > 0) {
+        e.preventDefault();
+        sel = (sel - 1 + hits.length) % hits.length;
+        updateModalSel();
+      } else if (e.key === "Enter" && sel >= 0 && sel < hits.length) {
+        const cards = bodyEl.querySelectorAll(".ddt-card");
+        if (cards[sel]) {
+          e.preventDefault();
+          cards[sel].click();
+          closeModal();
+        }
+      }
+    });
+  };
+
+  const updateModalSel = () => {
+    const cards = bodyEl.querySelectorAll(".ddt-card");
+    cards.forEach((c, idx) => {
+      c.classList.toggle("selected", idx === sel);
+      if (idx === sel) c.scrollIntoView({ block: "nearest" });
+    });
+  };
+
+  const runModalSearch = () => {
+    if (!engine) return;
+    const q = inputEl.value.trim();
+    if (!q) {
+      hits = [];
+      sel = -1;
+      bodyEl.innerHTML = `<div class="ddt-empty">Try <code>ptr $R slice U8 -> ... with [/mem/Read R]</code>, <code>ArrayList $R $T, $T -> ()</code>, or <code>with [/unsafe/Transmute]</code>.</div>`;
+      return;
+    }
+    const res = engine.search(q, { limit: 15 });
+    hits = res.hits || [];
+    sel = hits.length > 0 ? 0 : -1;
+    if (hits.length === 0) {
+      bodyEl.innerHTML = `<div class="ddt-empty">No matches for <code>${esc(q)}</code>.</div>`;
+      return;
+    }
+    const frag = document.createDocumentFragment();
+    hits.forEach((hit, idx) => {
+      const a = document.createElement("a");
+      const href = resolveUrl(hit.url);
+      a.className = idx === 0 ? "ddt-card selected" : "ddt-card";
+      a.href = href;
+      if (href.startsWith("http://") || href.startsWith("https://")) {
+        a.target = "_blank";
+        a.rel = "noopener noreferrer";
+      }
+      const title = hit.parent ? `${hit.parent}.${hit.name}` : hit.name;
+      a.innerHTML = `
+        <div class="ddt-card-head">
+          <div class="ddt-card-title">
+            <span class="ddt-symbol">${esc(title)}</span>
+            <span class="ddt-module">${esc(hit.module)}</span>
+          </div>
+          <div class="ddt-badges">
+            <span class="ddt-badge ddt-badge-pkg-${esc(hit.pkg)}">${esc(hit.pkg)}</span>
+            <span class="ddt-badge">${esc(hit.kind)}</span>
+          </div>
+        </div>
+        ${hit.sig ? `<pre class="ddt-sig"><code>${highlightTess(hit.sig)}</code></pre>` : ""}
+      `;
+      frag.appendChild(a);
+    });
+    bodyEl.innerHTML = "";
+    bodyEl.appendChild(frag);
+  };
+
+  const openModal = async () => {
+    ensureModal();
+    backdrop.hidden = false;
+    inputEl.focus();
+    inputEl.select();
+    if (!engine) {
+      try {
+        const mod = await import("./duckducktess.js");
+        engine = await mod.DuckDuckTess.loadShared(searchBase);
+        runModalSearch();
+      } catch (err) {
+        bodyEl.innerHTML = `<div class="ddt-empty">Unable to load DuckDuckTess: <code>${esc(err?.message || err)}</code></div>`;
+      }
+    }
+  };
+
+  const closeModal = () => {
+    if (backdrop) backdrop.hidden = true;
+  };
+
+  document.addEventListener("keydown", (e) => {
+    if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
+      e.preventDefault();
+      if (backdrop && !backdrop.hidden) closeModal();
+      else openModal();
+      return;
+    }
+    if (e.key === "Escape" && backdrop && !backdrop.hidden) {
+      e.preventDefault();
+      closeModal();
+    }
+  });
+}
+
 attachCodeActions();
 initShaderPreviews();
 initDocsSidebar();
+initQuickSearchModal();

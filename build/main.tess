@@ -123,6 +123,74 @@ public validateFreestandingWasm = fun R: Region, wasm_path: str $Rp -> ()
         /io/stdout.writeUInt (U64 bytes.len)
         /io/stdout.writeAll " bytes)\n"
 
+private required_search_wasm_exports : array _ str 'Constant = [
+    "memory"
+    "ddt_alloc"
+    "ddt_free"
+    "ddt_load_index"
+    "ddt_entry_count"
+    "ddt_result_ptr"
+    "ddt_result_len"
+    "ddt_search"
+]
+
+private validateFreestandingSearchWasm = fun R: Region, wasm_path: str $Rp -> ()
+    with [/mem/Read Rp, /mem/ReadWrite R, /mem/Alloc R, /fs/FsRead R, /host/Interop, /ctrl/Err].
+        bytes = /fs/readFile R wasm_path
+        defer when bytes.len > 0. /mem/free bytes
+        when bytes.len < 8 or bytes[0] != 0x00 or bytes[1] != 0x61 or bytes[2] != 0x73 or bytes[3] != 0x6d.
+            /ctrl/fail 'InvalidWasm "duckducktess.wasm has invalid Wasm magic"
+
+        found_exports = local [false] ** 8
+        export_count = local U32 0
+        pos = local USize 8
+        while pos < bytes.len.
+            sec_id = bytes[pos]
+            pos <- pos + 1
+            sec_sz = readUleb128 bytes @pos orelse /ctrl/fail 'InvalidWasm "truncated Wasm section size"
+            sec_end = pos + USize sec_sz
+            when sec_end > bytes.len.
+                /ctrl/fail 'InvalidWasm "Wasm section extends past EOF"
+            if sec_id == 2.
+                imp_pos = local pos
+                imp_cnt = readUleb128 bytes @imp_pos orelse /ctrl/fail 'InvalidWasm "malformed import section"
+                when imp_cnt != 0.
+                    /ctrl/fail 'InvalidWasm "duckducktess.wasm must have zero imports"
+            else when sec_id == 7.
+                epos = local pos
+                ecnt = readUleb128 bytes @epos orelse /ctrl/fail 'InvalidWasm "malformed export section"
+                export_count <- ecnt
+                ei = local U32 0
+                while ei < ecnt.
+                    nlen = readUleb128 bytes @epos orelse /ctrl/fail 'InvalidWasm "malformed export name length"
+                    when epos + USize nlen + 1 > sec_end.
+                        /ctrl/fail 'InvalidWasm "export name out of bounds"
+                    ename = bytes[epos ..< (epos + USize nlen)]
+                    epos <- epos + USize nlen + 1
+                    readUleb128 bytes @epos orelse /ctrl/fail 'InvalidWasm "malformed export index"
+                    ri = local USize 0
+                    while ri < 8.
+                        when /str/eql ename required_search_wasm_exports[ri].
+                            found_exports[ri] <- true
+                        ri <- ri + 1
+                    ei <- ei + 1
+            pos <- sec_end
+
+        ri2 = local USize 0
+        while ri2 < 8.
+            unless found_exports[ri2].
+                /io/stderr.writeAll "FAIL: duckducktess.wasm missing required export: "
+                /io/stderr.writeAll required_search_wasm_exports[ri2]
+                /io/stderr.writeAll "\n"
+                /ctrl/fail 'InvalidWasm "duckducktess.wasm missing required export"
+            ri2 <- ri2 + 1
+
+        /io/stdout.writeAll "PASS: freestanding duckducktess.wasm validated (0 imports, "
+        /io/stdout.writeUInt (U64 export_count)
+        /io/stdout.writeAll " exports, "
+        /io/stdout.writeUInt (U64 bytes.len)
+        /io/stdout.writeAll " bytes)\n"
+
 public generateExamplesJs = fun ctx: ptr $R (/build/BuildCtx R), out_path: str $Ro -> ()
     with [/mem/Read Ro, ...(/build/NativeBuildEffects R)].
         out = local (OwnedStr R).empty
@@ -696,6 +764,7 @@ private appendSiteHeadAndHeader = fun
     nav_grout_cls = if /str/eql active_nav "grout". "nav-link active" else "nav-link"
     nav_slate_cls = if /str/eql active_nav "slate". "nav-link active" else "nav-link"
     nav_spec_cls = if /str/eql active_nav "spec". "nav-link active" else "nav-link"
+    nav_search_cls = if /str/eql active_nav "search". "nav-link active" else "nav-link"
     nav_pg_cls = if /str/eql active_nav "playground". "nav-link active" else "nav-link"
 
     replaceInPlace @hdr "{{TITLE}}" title
@@ -708,6 +777,7 @@ private appendSiteHeadAndHeader = fun
     replaceInPlace @hdr "{{NAV_GROUT}}" nav_grout_cls
     replaceInPlace @hdr "{{NAV_SLATE}}" nav_slate_cls
     replaceInPlace @hdr "{{NAV_SPEC}}" nav_spec_cls
+    replaceInPlace @hdr "{{NAV_SEARCH}}" nav_search_cls
     replaceInPlace @hdr "{{NAV_PLAYGROUND}}" nav_pg_cls
 
     out.appendSlice (hdr.slice ())
@@ -1548,6 +1618,271 @@ private renderSlateDocPages = fun
                 _ = ctx.writeFileIfChanged out_p (out.slice ())
         i <- i + 1
 
+private renderSimpleApiDocPages = fun
+    ctx: ptr $R (/build/BuildCtx R)
+    docs_dir: str $Rd
+    pkg_slug: str 'Constant
+    pkg_label: str 'Constant
+    src_rel: str 'Constant
+-> () with [/mem/Read Rd, ...(/build/NativeBuildEffects R)].
+    api_src_dir = local ctx.path src_rel
+    defer api_src_dir.deinit ()
+    unless /fs/exists R (api_src_dir.slice ()). return
+
+    pkg_out_dir = /fs/pathJoin R docs_dir pkg_slug
+    defer when pkg_out_dir.len > 0. /mem/free pkg_out_dir
+    /fs/mkdir R pkg_out_dir
+    api_out_dir = /fs/pathJoin R pkg_out_dir "api"
+    defer when api_out_dir.len > 0. /mem/free api_out_dir
+    /fs/mkdir R api_out_dir
+
+    md_files = local (/mem/ArrayList R (OwnedStr R)).empty
+    defer deinitOwnedList @md_files
+    ctx.collectFilesWithExt (api_src_dir.slice ()) ".md" @md_files
+
+    sl = md_files.slice ()
+    i = local USize 0
+    while i < sl.len.
+        fp = sl[i].slice ()
+        base = /fs/pathBasename fp
+        when /str/endsWith base ".md".
+            stem = base[0 ..< (base.len - 3)]
+            is_index = /str/eql stem "index"
+            toc_depth : USize = if is_index. 2 else 3
+            raw_md = local runMarkdownRenderer ctx toc_depth "" fp ""
+            defer raw_md.deinit ()
+            raw_sl = raw_md.slice ()
+            sep = /str/indexOfByte raw_sl (U8 0) orelse /ctrl/fail 'MarkdownFailed "missing TOC separator (pkg api)"
+
+            body_html = local (OwnedStr R).empty
+            defer body_html.deinit ()
+            body_html.appendSlice raw_sl[0 ..< sep]
+            replaceInPlace @body_html "<code data-lang=\"tess\">" "<code data-lang=\"tess\" data-noplay=\"true\">"
+            rewriteStdMdLinks @body_html is_index
+
+            toc_html = local (OwnedStr R).empty
+            defer toc_html.deinit ()
+            toc_html.appendSlice raw_sl[(sep + 1) ..< raw_sl.len]
+
+            title = local (OwnedStr R).empty
+            defer title.deinit ()
+            if is_index.
+                title.appendSlice pkg_label
+                title.appendSlice " API Reference · Tess"
+            else
+                title.append (U8 '/')
+                title.appendSlice pkg_slug
+                title.append (U8 '/')
+                title.appendSlice stem
+                title.appendSlice " · "
+                title.appendSlice pkg_label
+                title.appendSlice " API · Tess"
+
+            root = if is_index. "../../../" else "../../../../"
+
+            out = local (OwnedStr R).empty
+            defer out.deinit ()
+            appendSiteHeadAndHeader ctx @out (title.slice ()) root "reference" "assets/site.css" ""
+            out.appendSlice "<div class=\"page-scroll\">\n"
+            out.appendSlice "<div class=\"docs-shell\">\n"
+            out.appendSlice "    <div class=\"mobile-toc-bar\">\n"
+            out.appendSlice "        <button id=\"toc-toggle\" class=\"toc-toggle\" type=\"button\" aria-expanded=\"false\">Contents</button>\n"
+            out.appendSlice "    </div>\n"
+            out.appendSlice "    <aside id=\"docs-sidebar\" class=\"docs-sidebar\" aria-label=\"Table of contents\">\n"
+            out.appendSlice "        <div class=\"docs-sidebar-title\">"
+            if is_index.
+                out.appendSlice pkg_label
+                out.appendSlice " API Reference"
+            else
+                out.append (U8 '/')
+                out.appendSlice pkg_slug
+                out.append (U8 '/')
+                out.appendSlice stem
+            out.appendSlice "</div>\n"
+            unless is_index.
+                out.appendSlice "        <ul class=\"toc-list\" style=\"margin-bottom:0.75rem\"><li class=\"toc-item toc-h2\"><a href=\"../\">← All "
+                out.appendSlice pkg_label
+                out.appendSlice " Modules</a></li></ul>\n"
+            out.appendSlice (toc_html.slice ())
+            out.appendSlice "    </aside>\n"
+            out.appendSlice "    <main class=\"doc-content\">\n"
+            out.appendSlice (body_html.slice ())
+            out.appendSlice "    </main>\n"
+            out.appendSlice "</div>\n"
+            out.appendSlice "</div>\n"
+            appendSiteFooter ctx @out root
+
+            if is_index.
+                out_p = /fs/pathJoin R api_out_dir "index.html"
+                defer when out_p.len > 0. /mem/free out_p
+                _ = ctx.writeFileIfChanged out_p (out.slice ())
+            else
+                sub_dir = /fs/pathJoin R api_out_dir stem
+                defer when sub_dir.len > 0. /mem/free sub_dir
+                /fs/mkdir R sub_dir
+                out_p = /fs/pathJoin R sub_dir "index.html"
+                defer when out_p.len > 0. /mem/free out_p
+                _ = ctx.writeFileIfChanged out_p (out.slice ())
+        i <- i + 1
+
+private buildSearchEngineAndPage = fun
+    ctx: ptr $R (/build/BuildCtx R)
+    site_dir: str $Rs
+    assets_dir: str $Ra
+-> () with [/mem/Read Rs, /mem/Read Ra, ...(/build/NativeBuildEffects R)].
+    search_dir = /fs/pathJoin R site_dir "search"
+    defer when search_dir.len > 0. /mem/free search_dir
+    /fs/mkdir R search_dir
+
+    ;; Copy search JS/CSS assets into <site_dir>/assets/
+    ddt_js_src = local ctx.path "web/duckducktess.js"
+    defer ddt_js_src.deinit ()
+    ddt_js_dst = /fs/pathJoin R assets_dir "duckducktess.js"
+    defer when ddt_js_dst.len > 0. /mem/free ddt_js_dst
+    _ = copyFileIfChanged ctx (ddt_js_src.slice ()) ddt_js_dst
+
+    sui_js_src = local ctx.path "web/search-ui.js"
+    defer sui_js_src.deinit ()
+    sui_js_dst = /fs/pathJoin R assets_dir "search-ui.js"
+    defer when sui_js_dst.len > 0. /mem/free sui_js_dst
+    _ = copyFileIfChanged ctx (sui_js_src.slice ()) sui_js_dst
+
+    s_css_src = local ctx.path "web/search.css"
+    defer s_css_src.deinit ()
+    s_css_dst = /fs/pathJoin R assets_dir "search.css"
+    defer when s_css_dst.len > 0. /mem/free s_css_dst
+    _ = copyFileIfChanged ctx (s_css_src.slice ()) s_css_dst
+
+    ;; Build freestanding duckducktess.wasm (zero imports, base/-only)
+    out_wasm = /fs/pathJoin R search_dir "duckducktess.wasm"
+    defer when out_wasm.len > 0. /mem/free out_wasm
+    man_path = local ctx.path "package.tess"
+    defer man_path.deinit ()
+    std_path = local ctx.path "../base"
+    defer std_path.deinit ()
+    mode = ctx.mode ()
+
+    ctx.log "Building freestanding DuckDuckTess search engine (duckducktess.wasm)"
+    wcmd = local ctx.tessCmd ()
+    defer wcmd.deinit ()
+    wcmd.arg "build"
+    wcmd.arg "--no-build-script"
+    wcmd.arg "--target-name"
+    wcmd.arg "duckducktess"
+    wcmd.arg "--mode"
+    wcmd.arg mode
+    wcmd.arg "--manifest"
+    wcmd.arg (man_path.slice ())
+    wcmd.arg "--stdlib-root"
+    wcmd.arg (std_path.slice ())
+    when
+        not /str/eql mode "debug"
+        ctx.hasTool "wasm-opt"
+        not ctx.optionBool "no-wasm-opt" false
+    .
+        wcmd.arg "--wasm-opt=Oz"
+    wcmd.arg "-o"
+    wcmd.arg out_wasm
+    ctx.runChecked @wcmd "failed to build duckducktess.wasm"
+    validateFreestandingSearchWasm R out_wasm
+
+    ;; Merge all available ecosystem doc-index.json files into <site_dir>/search/search-index.json
+    idx_candidates = local [
+        "../docs/base/doc-index.json"
+        "../docs/grout/api/doc-index.json"
+        "../docs/slate/api/doc-index.json"
+        "../docs/mica/api/doc-index.json"
+        "../docs/granite/api/doc-index.json"
+        "../docs/mosaic/api/doc-index.json"
+    ]
+    out_idx = /fs/pathJoin R search_dir "search-index.json"
+    defer when out_idx.len > 0. /mem/free out_idx
+
+    mcmd = local ctx.tessCmd ()
+    defer mcmd.deinit ()
+    mcmd.arg "search"
+    mcmd.arg "--merge-index"
+    mcmd.arg out_idx
+    found_idx = local USize 0
+    ci = local USize 0
+    while ci < 6.
+        cp = local ctx.path idx_candidates[ci]
+        defer cp.deinit ()
+        when /fs/exists R (cp.slice ()).
+            mcmd.arg (cp.slice ())
+            found_idx <- found_idx + 1
+        ci <- ci + 1
+    when found_idx == 0.
+        /ctrl/fail 'MissingSearchIndex "no doc-index.json files found under ../docs/ (run `tess doc` first)"
+    ctx.runChecked @mcmd "failed to merge ecosystem doc-index.json files into search-index.json"
+
+    ;; Render `/search/index.html`
+    out = local (OwnedStr R).empty
+    defer out.deinit ()
+    appendSiteHeadAndHeader ctx @out "DuckDuckTess · Type & Effect Search · Tess" "../" "search" "assets/search.css" ""
+    out.appendSlice "<div class=\"page-scroll\">\n"
+    out.appendSlice "<main class=\"ddt-main\">\n"
+    out.appendSlice "  <div class=\"ddt-hero\">\n"
+    out.appendSlice "    <div class=\"ddt-hero-top\">\n"
+    out.appendSlice "      <h1 class=\"ddt-title\">DuckDuck<span class=\"ddt-title-accent\">Tess</span></h1>\n"
+    out.appendSlice "      <span id=\"ddt-status\" class=\"ddt-status\">Loading index…</span>\n"
+    out.appendSlice "    </div>\n"
+    out.appendSlice "    <p class=\"ddt-subtitle\">Hoogle-style type, capability-region, effect-row, and fuzzy symbol search across the Tess ecosystem.</p>\n"
+    out.appendSlice "  </div>\n"
+    out.appendSlice "  <div class=\"ddt-search-box\">\n"
+    out.appendSlice "    <span class=\"ddt-search-icon\" aria-hidden=\"true\">⌕</span>\n"
+    out.appendSlice "    <input id=\"ddt-input\" class=\"ddt-input\" type=\"search\" spellcheck=\"false\" autocomplete=\"off\" autofocus placeholder=\"Search name, type, region, or effect (e.g. ptr $R slice U8 -> ... with [/mem/Read R])\" />\n"
+    out.appendSlice "    <button id=\"ddt-clear\" class=\"ddt-clear-btn\" type=\"button\" title=\"Clear\" hidden>✕</button>\n"
+    out.appendSlice "  </div>\n"
+    out.appendSlice "  <div class=\"ddt-examples\">\n"
+    out.appendSlice "    <span class=\"ddt-examples-label\">Try:</span>\n"
+    out.appendSlice "    <button type=\"button\" class=\"ddt-example-chip\" data-ddt-example=\"ptr $R slice U8 -> ... with [/mem/Read R]\">ptr $R slice U8 -> ... with [/mem/Read R]</button>\n"
+    out.appendSlice "    <button type=\"button\" class=\"ddt-example-chip\" data-ddt-example=\"str $R -> U64\">str $R -> U64</button>\n"
+    out.appendSlice "    <button type=\"button\" class=\"ddt-example-chip\" data-ddt-example=\"ArrayList $R $T, $T -> ()\">ArrayList $R $T, $T -> ()</button>\n"
+    out.appendSlice "    <button type=\"button\" class=\"ddt-example-chip\" data-ddt-example=\"with [/mem/Alloc R]\">with [/mem/Alloc R]</button>\n"
+    out.appendSlice "    <button type=\"button\" class=\"ddt-example-chip\" data-ddt-example=\"with [/unsafe/Transmute]\">with [/unsafe/Transmute]</button>\n"
+    out.appendSlice "    <button type=\"button\" class=\"ddt-example-chip\" data-ddt-example=\"vec 4 F32 -> F32\">vec 4 F32 -> F32</button>\n"
+    out.appendSlice "  </div>\n"
+    out.appendSlice "  <div class=\"ddt-filters\">\n"
+    out.appendSlice "    <div class=\"ddt-chip-group\" role=\"group\" aria-label=\"Filter by package\">\n"
+    out.appendSlice "      <button type=\"button\" class=\"ddt-filter-btn active\" data-ddt-pkg=\"\">All</button>\n"
+    out.appendSlice "      <button type=\"button\" class=\"ddt-filter-btn\" data-ddt-pkg=\"base\">base</button>\n"
+    out.appendSlice "      <button type=\"button\" class=\"ddt-filter-btn\" data-ddt-pkg=\"grout\">grout</button>\n"
+    out.appendSlice "      <button type=\"button\" class=\"ddt-filter-btn\" data-ddt-pkg=\"slate\">slate</button>\n"
+    out.appendSlice "      <button type=\"button\" class=\"ddt-filter-btn\" data-ddt-pkg=\"mica\">mica</button>\n"
+    out.appendSlice "      <button type=\"button\" class=\"ddt-filter-btn\" data-ddt-pkg=\"granite\">granite</button>\n"
+    out.appendSlice "      <button type=\"button\" class=\"ddt-filter-btn\" data-ddt-pkg=\"mosaic\">mosaic</button>\n"
+    out.appendSlice "    </div>\n"
+    out.appendSlice "    <div class=\"ddt-chip-group\" role=\"group\" aria-label=\"Filter by kind\">\n"
+    out.appendSlice "      <button type=\"button\" class=\"ddt-filter-btn active\" data-ddt-kind=\"\">All kinds</button>\n"
+    out.appendSlice "      <button type=\"button\" class=\"ddt-filter-btn\" data-ddt-kind=\"fn\">fn</button>\n"
+    out.appendSlice "      <button type=\"button\" class=\"ddt-filter-btn\" data-ddt-kind=\"method\">method</button>\n"
+    out.appendSlice "      <button type=\"button\" class=\"ddt-filter-btn\" data-ddt-kind=\"type\">type</button>\n"
+    out.appendSlice "      <button type=\"button\" class=\"ddt-filter-btn\" data-ddt-kind=\"effect\">effect</button>\n"
+    out.appendSlice "      <button type=\"button\" class=\"ddt-filter-btn\" data-ddt-kind=\"iface\">iface</button>\n"
+    out.appendSlice "      <button type=\"button\" class=\"ddt-filter-btn\" data-ddt-kind=\"op\">op</button>\n"
+    out.appendSlice "    </div>\n"
+    out.appendSlice "  </div>\n"
+    out.appendSlice "  <div id=\"ddt-meta\" class=\"ddt-meta-bar\"></div>\n"
+    out.appendSlice "  <div id=\"ddt-results\" class=\"ddt-results\"><div class=\"ddt-empty\">Loading DuckDuckTess…</div></div>\n"
+    out.appendSlice "  <details class=\"ddt-help\">\n"
+    out.appendSlice "    <summary>Query syntax &amp; tips</summary>\n"
+    out.appendSlice "    <div class=\"ddt-help-grid\">\n"
+    out.appendSlice "      <div class=\"ddt-help-item\"><code>ptr $R slice U8 -> ... with [/mem/Read R]</code><p>Correlates region variable <code>R</code> across parameters and effects; <code>...</code> matches any return type.</p></div>\n"
+    out.appendSlice "      <div class=\"ddt-help-item\"><code>str $R -> U64 with [/ctrl/Reject]</code><p><code>str $R</code> normalizes to <code>ptr $R slice U8</code>; <code>ReadWrite</code>, <code>Err</code>, and <code>Reject</code> expand canonically.</p></div>\n"
+    out.appendSlice "      <div class=\"ddt-help-item\"><code>ArrayList $R $T, $T -> ()</code><p>Finds methods via receiver auto-deref (<code>ptr $R2 (ArrayList R T)</code>) and handles reordered arguments.</p></div>\n"
+    out.appendSlice "      <div class=\"ddt-help-item\"><code>pkg:slate mod:/slate/font kind:type</code><p>Filter by package, module substring, or item kind; combine with names (<code>parse : str $R -> U64</code>) or effects.</p></div>\n"
+    out.appendSlice "    </div>\n"
+    out.appendSlice "  </details>\n"
+    out.appendSlice "</main>\n"
+    out.appendSlice "</div>\n"
+    out.appendSlice "<script type=\"module\" src=\"../assets/search-ui.js\"></script>\n"
+    appendSiteFooter ctx @out "../"
+
+    idx_html = /fs/pathJoin R search_dir "index.html"
+    defer when idx_html.len > 0. /mem/free idx_html
+    _ = ctx.writeFileIfChanged idx_html (out.slice ())
+
 private renderPlaygroundPage = fun ctx: ptr $R (/build/BuildCtx R), pg_dir: str $Rp -> ()
     with [/mem/Read Rp, ...(/build/NativeBuildEffects R)].
         ctrl_p = local ctx.path "playground/controls.md"
@@ -1694,7 +2029,10 @@ private buildSitePagesAndAssets = fun ctx: ptr $R (/build/BuildCtx R), regen_exa
     renderStdDocPages ctx docs_dir
     renderGroutDocPages ctx docs_dir pg_dir
     renderSlateDocPages ctx docs_dir pg_dir
+    renderSimpleApiDocPages ctx docs_dir "mica" "Mica" "../docs/mica/api"
+    renderSimpleApiDocPages ctx docs_dir "granite" "Granite" "../docs/granite/api"
 
+    buildSearchEngineAndPage ctx (site_dir.slice ()) assets_dir
     renderPlaygroundPage ctx pg_dir
 
     ;; Copy raw LICENSE, configure inline text/plain headers, and render viewable `/license/` page
@@ -1837,14 +2175,17 @@ private validateStaticSite = fun ctx: ptr $R (/build/BuildCtx R), site_dir: str 
             "docs/slate/index.html", "docs/slate/reference/index.html", "docs/slate/design/index.html"
             "docs/slate/api/index.html", "docs/slate/demo/index.html", "docs/slate/demo/ui_demo_mod.wasm"
             "docs/slate/demo/web_host.mjs", "docs/slate/demo/tess-runtime.mjs", "docs/slate/demo/slate-demo.mjs"
+            "docs/mica/api/index.html", "docs/granite/api/index.html"
+            "search/index.html", "search/duckducktess.wasm", "search/search-index.json"
             "playground/index.html", "license/index.html", "ai-usage/index.html"
             "playground/tess.wasm", "playground/examples.js", "playground/app.js"
             "assets/base.css", "assets/site.css", "assets/playground.css"
+            "assets/search.css", "assets/duckducktess.js", "assets/search-ui.js"
             "assets/highlight.js", "assets/site.js", "assets/logo.svg"
             "LICENSE", "_headers", "install.sh", "install.ps1"
         ]
         ri = local USize 0
-        while ri < 38.
+        while ri < 46.
             full = /fs/pathJoin R site_dir required[ri]
             defer when full.len > 0. /mem/free full
             unless /fs/exists R full.
@@ -2180,6 +2521,14 @@ private snapshotServeStamps = fun ctx: ptr $R (/build/BuildCtx R) -> ServeStamps
     defer slate_docs_dir.deinit ()
     when /fs/exists R (slate_docs_dir.slice ()).
         h_docs <- mixDirStats ctx h_docs (slate_docs_dir.slice ()) ".md" ""
+    mica_docs_dir = local ctx.path "../docs/mica"
+    defer mica_docs_dir.deinit ()
+    when /fs/exists R (mica_docs_dir.slice ()).
+        h_docs <- mixDirStats ctx h_docs (mica_docs_dir.slice ()) ".md" ""
+    granite_docs_dir = local ctx.path "../docs/granite"
+    defer granite_docs_dir.deinit ()
+    when /fs/exists R (granite_docs_dir.slice ()).
+        h_docs <- mixDirStats ctx h_docs (granite_docs_dir.slice ()) ".md" ""
 
     ;; Playground examples
     h_ex = local /hash/fnv_offset

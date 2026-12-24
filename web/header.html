@@ -9,7 +9,7 @@
     <link rel="stylesheet" href="{{ROOT}}assets/base.css" />
     {{EXTRA_CSS}}
 </head>
-<body{{BODY_CLASS}} data-playground-base="{{ROOT}}playground/">
+<body{{BODY_CLASS}} data-site-root="{{ROOT}}" data-playground-base="{{ROOT}}playground/">
 <header class="site-header">
 <div class="site-header-inner">
     <a class="brand" href="{{ROOT}}"><span class="brand-mark" aria-hidden="true"><svg class="brand-mark-svg" viewBox="0 0 32 32" width="20" height="20" fill="none"><polygon points="16,8.5 7.5,23.5 24.5,23.5" stroke="#bd93f9" stroke-width="1.5" stroke-opacity="0.6" stroke-linejoin="miter" /><g stroke="#ff79c6" stroke-width="2" stroke-linejoin="miter" fill="#21222c"><polygon points="16,3.9 20.6,8.5 16,13.1 11.4,8.5" /><polygon points="7.5,18.9 12.1,23.5 7.5,28.1 2.9,23.5" /><polygon points="24.5,18.9 29.1,23.5 24.5,28.1 19.9,23.5" /></g><g fill="#f8f8f2"><polygon points="16,7.25 17.25,8.5 16,9.75 14.75,8.5" /><polygon points="7.5,22.25 8.75,23.5 7.5,24.75 6.25,23.5" /><polygon points="24.5,22.25 25.75,23.5 24.5,24.75 23.25,23.5" /></g></svg></span><span class="brand-name">Tess</span></a>
@@ -20,6 +20,7 @@
         <a class="{{NAV_GROUT}}" href="{{ROOT}}docs/grout/">Grout</a>
         <a class="{{NAV_SLATE}}" href="{{ROOT}}docs/slate/">Slate</a>
         <a class="{{NAV_SPEC}}" href="{{ROOT}}docs/spec/">Spec</a>
+        <a class="{{NAV_SEARCH}}" href="{{ROOT}}search/" title="DuckDuckTess type &amp; effect search (Ctrl+K)">Search <kbd class="nav-kbd">⌘K</kbd></a>
         <a class="{{NAV_PLAYGROUND}} nav-cta" href="{{ROOT}}playground/">Playground</a>
     </nav>
 </div>
