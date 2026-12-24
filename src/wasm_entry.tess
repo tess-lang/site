@@ -20,7 +20,6 @@ db = /tess/core/db
 tk = /tess/text/token
 lex = /tess/text/lexer
 psr = /tess/text/parser
-red = /tess/text/reduce
 dmp = /tess/text/dump
 tm = /tess/ir/term
 irmod = /tess/ir/module
@@ -1085,7 +1084,7 @@ private compileImpl = fun
             snap_owned <- false
             return U32 1
 
-        spv_text = local (spvdis/disassemble 'Shared (spv_bytes.slice ())) catch (/mem/ArrayList 'Shared U8).empty
+        spv_text = (spvdis/disassemble 'Shared (spv_bytes.slice ())) catch (/mem/ArrayList 'Shared U8).empty
         writeSuccessMeta cdb @mir_mod (spv_bytes.len ()) @dlist export_tags @meta_buf
 
         setResultMove slot_wasm spv_bytes
@@ -1472,13 +1471,13 @@ public tess_reset = fun -> () with [/mem/ReadWrite 'Shared].
     (@g_alloc).run fun.
         clearResults ()
 
-public tess_result_ptr = fun slot: U32 -> USize with [/mem/ReadWrite 'Shared].
+public tess_result_ptr = fun slot: U32 -> USize with [/mem/Read 'Shared].
     when USize slot >= num_slots. return USize 0
     sl = g_slots[USize slot].buf.slice ()
     when sl.len == 0. return USize 0
     /unsafe/eraseAction. /refl/bitCast USize sl.ptr
 
-public tess_result_len = fun slot: U32 -> USize with [/mem/ReadWrite 'Shared].
+public tess_result_len = fun slot: U32 -> USize with [/mem/Read 'Shared].
     when USize slot >= num_slots. return USize 0
     g_slots[USize slot].buf.len ()
 
@@ -1523,7 +1522,7 @@ public tess_disasm_spv = fun spv_ptr: USize, spv_len: USize -> U32 with [/mem/Re
         when spv_ptr == 0 or spv_len == 0. return U32 1
         spv_bytes = inputSlice spv_ptr spv_len
         do
-            txt = local spvdis/disassemble 'Shared spv_bytes
+            txt = spvdis/disassemble 'Shared spv_bytes
             setResultMove slot_text txt
             U32 0
         where

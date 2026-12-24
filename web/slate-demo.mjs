@@ -1,5 +1,5 @@
 // Live interactive Slate SDF UI demo runner for tess-lang.dev (`/docs/slate/demo/`).
-// Runs `ui_demo_mod.wasm` (with bundled IBM Plex Sans) on WebGPU, falling back automatically to WebGL2.
+// Runs `ui_demo_mod.wasm` (with bundled Noto Sans) on WebGPU, falling back automatically to WebGL2.
 
 import { TessWebHost } from "./web_host.mjs";
 

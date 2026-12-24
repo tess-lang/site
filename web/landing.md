@@ -1,26 +1,15 @@
-<strong class="brand-lead">Tess</strong> is a systems programming language with staged compile-time evaluation,
-capability-based memory regions, orphan-free interfaces, and algebraic effects.
-There is no garbage collector and no borrow checker.
+<div class="hero-heading">
+<img class="hero-logo" src="./logo.svg" width="38" height="38" alt="Tess control-point logo" />
+<h1>Tess</h1>
+</div>
 
-The compiler is self-hosted and bootstraps from a single portable C11 seed using only `cc` and `xz`.
+**A statically typed, self-hosted systems programming language with staged compile-time evaluation, capability-based memory regions, orphan-free interfaces, and algebraic effects. No garbage collector and no borrow checker.**
 
-Currently, Tess supports compilation to native x86_64 and aarch64 (via its
-self-hosted SSA backend `granite` or C11), multi-memory WebAssembly, and SPIR-V 1.6 shaders.
+The compiler is self-hosted and bootstraps from a single portable C11 seed using only `cc` and `xz`. One toolchain compiles to native `x86_64` and `aarch64` (via the self-hosted SSA backend `granite` or C11), multi-memory WebAssembly, and SPIR-V 1.6 shaders, and ships with a Wasmtime REPL and runner, continuation-aware debugger (`tess debug` + DAP), built-in linter (`tess lint`), type and effect search (`tess search`), build system, binding generator, formatter, documentation generator, and LSP server.
 
-The ecosystem also includes `base` (freestanding standard library with deterministic math and Unicode 18.0.0), `grout` (portable Layer 2 ECS/mod/hot-reload app kit), [`slate`](./docs/slate/) (standalone BiDi/OpenType immediate-mode UI framework with a [live WebGPU/WebGL2 browser demo](./docs/slate/demo/)), and `mosaic` (bindless Vulkan 1.3 engine).
+The ecosystem includes [`base`](./docs/base/) (freestanding base library with deterministic math and Unicode 18.0.0), [`grout`](./docs/grout/) (portable Layer 2 ECS, mod, and hot-reload app kit), [`slate`](./docs/slate/) (standalone BiDi/OpenType immediate-mode UI framework with a [live WebGPU/WebGL2 browser demo](./docs/slate/demo/)), and [`mosaic`](https://mosaic-engine.dev/) (bindless Vulkan 1.3 game engine).
 
-The toolchain also includes a Wasmtime REPL and script runner, a native
-continuation-aware debugger (`tess debug` + DAP), and a pure-Tess build
-system, binding generator, markdown documentation generator, formatter, and LSP server.
-
-> This is a personal project built primarily for my own game development work.
->
-> I began this endeavor in summer of 2017, and it has finally reached a point of
-> functionality I consider viable for general use thanks to [AI](./ai-usage/)-accelerated workflows.
->
-> Tess is open source and bug reports, ideas, and contributions are welcome, but
-> users should not expect a polished product with a release cadence or support
-> schedule. Agent-authored contributions will not be accepted.
+Coming from another systems language? See the migration guides for [C](./docs/from-c/), [Zig](./docs/from-zig/), and [Rust](./docs/from-rust/), or read [what Tess is not trying to do](./docs/spec/#non-goals-what-tess-is-not-trying-to-do).
 
 ## First Look
 
@@ -45,14 +34,14 @@ sumSlice = fun xs: ptr $R slice I32 -> I32 with [/mem/Read R].
         total <- total + x
     total
 
-public main = fun () -> () with /ctrl/BuiltinEffects.
+public main = fun -> () with /ctrl/BuiltinEffects.
     total = :'Scratch do
         scores: array 4 I32 = local [10, 20, 12, 8]
         ;; `dst` and `src` overlap and alias `scores` in region `'Scratch`
         dst = scores[1 ..< 4]
         src = scores[0 ..< 3]
         addInto dst src
-        sumSlice scores[0 ..< 4]
+        sumSlice scores[..]
 
     /io/stdout.print "total = "
     /io/stdout.printlnVal total
@@ -77,7 +66,7 @@ One-shot `/ctrl/Cont` handlers compile to native fibers or WasmFX.
 
 ```tess title=effects_and_defer.tess output
 State = effect T: Type.
-    get : fun () -> T
+    get : fun -> T
     put : fun v: T -> ()
 
 accumulate = fun xs: ptr $R slice I32 -> I32
@@ -97,11 +86,11 @@ run = fun xs: ptr $R slice I32 -> I32
             (State I32).put v => acc <- v
             /ctrl/Unwind _ => -1
 
-public main = fun () -> () with /ctrl/BuiltinEffects.
+public main = fun -> () with /ctrl/BuiltinEffects.
     good: array 3 I32 = local [10, 20, 12]
     bad: array 3 I32 = local [10, -5, 12]
-    a = run good[0 ..< 3]
-    b = run bad[0 ..< 3]
+    a = run good[..]
+    b = run bad[..]
     /io/stdout.print "good = "
     /io/stdout.printlnVal a
     /io/stdout.print "bad = "
@@ -126,7 +115,7 @@ Meters = newtype F32 with
 addTwice = fun x: (S: impl /ops/Add) -> (/ops/Add S).Result.
     x + x
 
-public main = fun () -> () with /ctrl/BuiltinEffects.
+public main = fun -> () with /ctrl/BuiltinEffects.
     dist = (Meters 12.5).scale 2.0
     doubled = addTwice dist
     /io/stdout.print "meters = "
@@ -151,7 +140,7 @@ classify = fun n: I32 -> I32.
         Even h => h
         _ => -1
 
-public main = fun () -> () with /ctrl/BuiltinEffects.
+public main = fun -> () with /ctrl/BuiltinEffects.
     /io/stdout.print "classify 18 = "
     /io/stdout.printlnVal (classify 18)
 ```
@@ -177,7 +166,7 @@ uniforms = shared 'Uniform [/attr/binding 0 0] Uniforms
 frag_coord = shared 'Input [/attr/builtin .fragCoord] (vec 4 F32)
 out_color = shared 'Output [/attr/location 0] (vec 4 F32)
 
-public fragMain = fun () -> ()
+public fragMain = fun -> ()
     with [/attr/stage .fragment, /mem/Read 'Uniform, /mem/Read 'Input, /mem/Write 'Output].
         u: Uniforms = uniforms
         fc: vec 4 F32 = frag_coord

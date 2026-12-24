@@ -671,7 +671,7 @@ private buildPlaygroundSidecarsAndJs = fun ctx: ptr $R (/build/BuildCtx R), pg_d
             unless /fs/exists R naga_dst.
                 /ctrl/fail 'MissingNagaWasm "naga.wasm not found (install Rust wasm32-unknown-unknown target or set OPT_SIDECARS_DIR)"
 
-        sidecar_names = local ["wasm-opt.wasm", "spirv-opt.wasm"]
+        sidecar_names = ["wasm-opt.wasm", "spirv-opt.wasm"]
         sci = local USize 0
         while sci < 2.
             findAndCopySidecar ctx (sidecars_root.slice ()) pg_dir sidecar_names[sci]
@@ -841,20 +841,25 @@ private renderDocPage = fun
     raw_md = local runMarkdownRenderer ctx toc_depth pg_dir (src_p.slice ()) ""
     defer raw_md.deinit ()
     raw_sl = raw_md.slice ()
-    sep = /str/indexOfByte raw_sl (U8 0) orelse /ctrl/fail 'MarkdownFailed "missing TOC separator from render-markdown.mjs"
+    sep = /str/indexOfByte raw_sl (U8 0) orelse /ctrl/fail 'MarkdownFailed "missing TOC separator from markdown renderer"
 
     body_html = local (OwnedStr R).empty
     defer body_html.deinit ()
     body_html.appendSlice raw_sl[0 ..< sep]
-    replaceInPlace @body_html "https://tess-lang.dev/playground/" (if /str/eql active_nav "spec" or /str/eql active_nav "build-guide". "../../playground/" else "../playground/")
+    replaceInPlace @body_html "https://tess-lang.dev/playground/" (if /str/eql active_nav "spec" or /str/eql active_nav "build-guide" or /str/eql active_nav "guide". "../../playground/" else "../playground/")
     if /str/eql active_nav "walkthrough".
         replaceInPlace @body_html "href=\"reference.md\"" "href=\"../docs/\""
         replaceInPlace @body_html "href=\"spec.md\"" "href=\"../docs/spec/\""
+        replaceInPlace @body_html "href=\"spec.md#" "href=\"../docs/spec/#"
         replaceInPlace @body_html "href=\"build-guide.md\"" "href=\"../docs/build-guide/\""
         replaceInPlace @body_html "href=\"base/index.md\"" "href=\"../docs/base/\""
+        replaceInPlace @body_html "href=\"guides/from-c.md\"" "href=\"../docs/from-c/\""
+        replaceInPlace @body_html "href=\"guides/from-zig.md\"" "href=\"../docs/from-zig/\""
+        replaceInPlace @body_html "href=\"guides/from-rust.md\"" "href=\"../docs/from-rust/\""
     else if /str/eql active_nav "reference".
         replaceInPlace @body_html "href=\"walkthrough.md\"" "href=\"../walkthrough/\""
         replaceInPlace @body_html "href=\"spec.md\"" "href=\"./spec/\""
+        replaceInPlace @body_html "href=\"spec.md#" "href=\"./spec/#"
         replaceInPlace @body_html "href=\"build-guide.md\"" "href=\"./build-guide/\""
         replaceInPlace @body_html "href=\"base/index.md\"" "href=\"./base/\""
         replaceInPlace @body_html "href=\"grout/guide.md\"" "href=\"./grout/\""
@@ -864,12 +869,22 @@ private renderDocPage = fun
         replaceInPlace @body_html "href=\"slate/reference.md\"" "href=\"./slate/reference/\""
         replaceInPlace @body_html "href=\"slate/design.md\"" "href=\"./slate/design/\""
         replaceInPlace @body_html "href=\"slate/api/index.md\"" "href=\"./slate/api/\""
+        replaceInPlace @body_html "href=\"guides/from-c.md\"" "href=\"./from-c/\""
+        replaceInPlace @body_html "href=\"guides/from-zig.md\"" "href=\"./from-zig/\""
+        replaceInPlace @body_html "href=\"guides/from-rust.md\"" "href=\"./from-rust/\""
     else if /str/eql active_nav "build-guide".
         replaceInPlace @body_html "href=\"walkthrough.md\"" "href=\"../../walkthrough/\""
         replaceInPlace @body_html "href=\"reference.md\"" "href=\"../\""
         replaceInPlace @body_html "href=\"spec.md\"" "href=\"../spec/\""
         replaceInPlace @body_html "href=\"base/build.md\"" "href=\"../base/build/\""
         replaceInPlace @body_html "href=\"base/index.md\"" "href=\"../base/\""
+    else if /str/eql active_nav "guide".
+        replaceInPlace @body_html "href=\"../walkthrough.md\"" "href=\"../../walkthrough/\""
+        replaceInPlace @body_html "href=\"../reference.md\"" "href=\"../\""
+        replaceInPlace @body_html "href=\"../spec.md\"" "href=\"../spec/\""
+        replaceInPlace @body_html "href=\"../spec.md#" "href=\"../spec/#"
+        replaceInPlace @body_html "href=\"../build-guide.md\"" "href=\"../build-guide/\""
+        replaceInPlace @body_html "href=\"../base/index.md\"" "href=\"../base/\""
     else when /str/eql active_nav "spec".
         replaceInPlace @body_html "href=\"walkthrough.md\"" "href=\"../../walkthrough/\""
         replaceInPlace @body_html "href=\"reference.md\"" "href=\"../\""
@@ -975,7 +990,7 @@ private renderStdDocPages = fun ctx: ptr $R (/build/BuildCtx R), docs_dir: str $
                 raw_md = local runMarkdownRenderer ctx toc_depth "" fp ""
                 defer raw_md.deinit ()
                 raw_sl = raw_md.slice ()
-                sep = /str/indexOfByte raw_sl (U8 0) orelse /ctrl/fail 'MarkdownFailed "missing TOC separator from render-markdown.mjs (std)"
+                sep = /str/indexOfByte raw_sl (U8 0) orelse /ctrl/fail 'MarkdownFailed "missing TOC separator from markdown renderer (base)"
 
                 body_html = local (OwnedStr R).empty
                 defer body_html.deinit ()
@@ -1108,7 +1123,7 @@ private renderGroutMarkdownDoc = fun
     raw_md = local runMarkdownRenderer ctx 3 pg_dir (src_p.slice ()) ""
     defer raw_md.deinit ()
     raw_sl = raw_md.slice ()
-    sep = /str/indexOfByte raw_sl (U8 0) orelse /ctrl/fail 'MarkdownFailed "missing TOC separator from render-markdown.mjs (kit)"
+    sep = /str/indexOfByte raw_sl (U8 0) orelse /ctrl/fail 'MarkdownFailed "missing TOC separator from markdown renderer (grout)"
 
     body_html = local (OwnedStr R).empty
     defer body_html.deinit ()
@@ -1195,7 +1210,7 @@ private renderGroutDocPages = fun
             raw_md = local runMarkdownRenderer ctx toc_depth "" fp ""
             defer raw_md.deinit ()
             raw_sl = raw_md.slice ()
-            sep = /str/indexOfByte raw_sl (U8 0) orelse /ctrl/fail 'MarkdownFailed "missing TOC separator from render-markdown.mjs (grout api)"
+            sep = /str/indexOfByte raw_sl (U8 0) orelse /ctrl/fail 'MarkdownFailed "missing TOC separator from markdown renderer (grout api)"
 
             body_html = local (OwnedStr R).empty
             defer body_html.deinit ()
@@ -1465,7 +1480,7 @@ private stageSlateWebDemo = fun
     out.appendSlice "<main class=\"home-main doc-content\" style=\"max-width:1180px\">\n"
     out.appendSlice "<div style=\"display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:0.75rem;margin-bottom:0.75rem\">\n"
     out.appendSlice "  <div><h1 style=\"margin:0\">Slate Live Web Demo</h1>\n"
-    out.appendSlice "  <p style=\"margin:0.25rem 0 0;opacity:0.8\">Portable <code>ui_demo_mod.wasm</code> (Slate immediate-mode UI + bundled IBM Plex Sans + inline <code>.spirv32</code> SDF shader via <code>naga.wasm</code>). Automatically uses WebGPU with WebGL2 fallback.</p></div>\n"
+    out.appendSlice "  <p style=\"margin:0.25rem 0 0;opacity:0.8\">Portable <code>ui_demo_mod.wasm</code> (Slate immediate-mode UI + bundled Noto Sans + inline <code>.spirv32</code> SDF shader via <code>naga.wasm</code>). Automatically uses WebGPU with WebGL2 fallback.</p></div>\n"
     out.appendSlice "  <div style=\"display:flex;align-items:center;gap:0.5rem;flex-wrap:wrap\">\n"
     out.appendSlice "    <span id=\"slate-status\" class=\"nav-link\" style=\"border:1px solid currentColor;border-radius:999px;padding:0.2rem 0.65rem;font-size:0.85rem\">Initializing…</span>\n"
     out.appendSlice "    <button id=\"slate-backend-auto\" class=\"toc-toggle active\" type=\"button\">Auto (WebGPU)</button>\n"
@@ -1787,7 +1802,7 @@ private buildSearchEngineAndPage = fun
     validateFreestandingSearchWasm R out_wasm
 
     ;; Merge all available ecosystem doc-index.json files into <site_dir>/search/search-index.json
-    idx_candidates = local [
+    idx_candidates = [
         "../docs/base/doc-index.json"
         "../docs/grout/api/doc-index.json"
         "../docs/slate/api/doc-index.json"
@@ -2026,6 +2041,27 @@ private buildSitePagesAndAssets = fun ctx: ptr $R (/build/BuildCtx R), regen_exa
     defer when bg_html_p.len > 0. /mem/free bg_html_p
     renderDocPage ctx bg_html_p pg_dir "Build Guide · Tess" "../../" "build-guide" "Build Guide" 3 "../docs/build-guide.md"
 
+    from_c_dir = /fs/pathJoin R docs_dir "from-c"
+    defer when from_c_dir.len > 0. /mem/free from_c_dir
+    /fs/mkdir R from_c_dir
+    from_c_html = /fs/pathJoin R from_c_dir "index.html"
+    defer when from_c_html.len > 0. /mem/free from_c_html
+    renderDocPage ctx from_c_html pg_dir "Tess for C Programmers · Tess" "../../" "guide" "Tess for C" 2 "../docs/guides/from-c.md"
+
+    from_zig_dir = /fs/pathJoin R docs_dir "from-zig"
+    defer when from_zig_dir.len > 0. /mem/free from_zig_dir
+    /fs/mkdir R from_zig_dir
+    from_zig_html = /fs/pathJoin R from_zig_dir "index.html"
+    defer when from_zig_html.len > 0. /mem/free from_zig_html
+    renderDocPage ctx from_zig_html pg_dir "Tess for Zig Programmers · Tess" "../../" "guide" "Tess for Zig" 2 "../docs/guides/from-zig.md"
+
+    from_rust_dir = /fs/pathJoin R docs_dir "from-rust"
+    defer when from_rust_dir.len > 0. /mem/free from_rust_dir
+    /fs/mkdir R from_rust_dir
+    from_rust_html = /fs/pathJoin R from_rust_dir "index.html"
+    defer when from_rust_html.len > 0. /mem/free from_rust_html
+    renderDocPage ctx from_rust_html pg_dir "Tess for Rust Programmers · Tess" "../../" "guide" "Tess for Rust" 2 "../docs/guides/from-rust.md"
+
     renderStdDocPages ctx docs_dir
     renderGroutDocPages ctx docs_dir pg_dir
     renderSlateDocPages ctx docs_dir pg_dir
@@ -2167,10 +2203,11 @@ private htmlHasId = fun html: str $Rh, frag: str $Rf -> Bool
 private validateStaticSite = fun ctx: ptr $R (/build/BuildCtx R), site_dir: str $Rs -> ()
     with [/mem/Read Rs, ...(/build/NativeBuildEffects R)].
         ctx.log "Running pure-Tess static site HTML, preview, anchor & link validation"
-        required = local [
+        required = [
             "index.html", "favicon.ico", "favicon.svg", "logo.svg"
             "walkthrough/index.html", "docs/index.html", "docs/spec/index.html"
-            "docs/build-guide/index.html", "docs/base/index.html", "docs/base/markdown/index.html"
+            "docs/build-guide/index.html", "docs/from-c/index.html", "docs/from-zig/index.html", "docs/from-rust/index.html"
+            "docs/base/index.html", "docs/base/markdown/index.html"
             "docs/grout/index.html", "docs/grout/reference/index.html", "docs/grout/api/index.html"
             "docs/slate/index.html", "docs/slate/reference/index.html", "docs/slate/design/index.html"
             "docs/slate/api/index.html", "docs/slate/demo/index.html", "docs/slate/demo/ui_demo_mod.wasm"
@@ -2185,7 +2222,7 @@ private validateStaticSite = fun ctx: ptr $R (/build/BuildCtx R), site_dir: str 
             "LICENSE", "_headers", "install.sh", "install.ps1"
         ]
         ri = local USize 0
-        while ri < 46.
+        while ri < 49.
             full = /fs/pathJoin R site_dir required[ri]
             defer when full.len > 0. /mem/free full
             unless /fs/exists R full.
@@ -2202,7 +2239,7 @@ private validateStaticSite = fun ctx: ptr $R (/build/BuildCtx R), site_dir: str 
         defer when home_p.len > 0. /mem/free home_p
         home_html = /fs/readFile R home_p
         defer when home_html.len > 0. /mem/free home_html
-        expected_home = local [
+        expected_home = [
             "class=\"brand-mark-svg\""
             "data-title=\"regions_and_slices.tess\""
             "total = 132"
@@ -2246,7 +2283,7 @@ private validateStaticSite = fun ctx: ptr $R (/build/BuildCtx R), site_dir: str 
             .
                 /ctrl/fail 'SiteTestFailed "HTML page missing unified site header or control-point logo SVG"
             base_dir = pathDirname hp
-            attrs = local ["href=\"", "src=\""]
+            attrs = ["href=\"", "src=\""]
             ak = local USize 0
             while ak < 2.
                 needle = attrs[ak]
@@ -2513,6 +2550,10 @@ private snapshotServeStamps = fun ctx: ptr $R (/build/BuildCtx R) -> ServeStamps
     defer std_docs_dir.deinit ()
     when /fs/exists R (std_docs_dir.slice ()).
         h_docs <- mixDirStats ctx h_docs (std_docs_dir.slice ()) ".md" ""
+    guides_docs_dir = local ctx.path "../docs/guides"
+    defer guides_docs_dir.deinit ()
+    when /fs/exists R (guides_docs_dir.slice ()).
+        h_docs <- mixDirStats ctx h_docs (guides_docs_dir.slice ()) ".md" ""
     grout_docs_dir = local ctx.path "../docs/grout"
     defer grout_docs_dir.deinit ()
     when /fs/exists R (grout_docs_dir.slice ()).

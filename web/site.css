@@ -17,6 +17,24 @@
     color: var(--ok);
 }
 
+.hero-heading {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    margin: 0 0 14px;
+}
+
+.hero-heading h1 {
+    margin: 0;
+}
+
+.hero-logo {
+    display: block;
+    width: 38px;
+    height: 38px;
+    flex-shrink: 0;
+}
+
 /* Docs / Walkthrough / Spec layout */
 
 .docs-shell {
