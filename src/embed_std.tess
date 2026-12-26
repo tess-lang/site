@@ -1,4 +1,4 @@
-;;; Embedded Tess standard library (`base/*.tess`) for `tess.wasm`.
+;;; Embedded Tess standard library (`base/*.tess` + submodules) for `tess.wasm`.
 
 db = /tess/core/db
 
@@ -8,6 +8,7 @@ private std_math: ptr 'Constant slice U8 = /comptime/embedFile "../../base/math.
 private std_fixed: ptr 'Constant slice U8 = /comptime/embedFile "../../base/fixed.tess"
 private std_bits: ptr 'Constant slice U8 = /comptime/embedFile "../../base/bits.tess"
 private std_hash: ptr 'Constant slice U8 = /comptime/embedFile "../../base/hash.tess"
+private std_compress: ptr 'Constant slice U8 = /comptime/embedFile "../../base/compress.tess"
 private std_ops: ptr 'Constant slice U8 = /comptime/embedFile "../../base/ops.tess"
 private std_refl: ptr 'Constant slice U8 = /comptime/embedFile "../../base/refl.tess"
 private std_c: ptr 'Constant slice U8 = /comptime/embedFile "../../base/c.tess"
@@ -27,6 +28,37 @@ private std_async: ptr 'Constant slice U8 = /comptime/embedFile "../../base/asyn
 private std_unicode: ptr 'Constant slice U8 = /comptime/embedFile "../../base/unicode.tess"
 private std_ext: ptr 'Constant slice U8 = /comptime/embedFile "../../base/ext.tess"
 private std_asset: ptr 'Constant slice U8 = /comptime/embedFile "../../base/asset.tess"
+
+private std_net: ptr 'Constant slice U8 = /comptime/embedFile "../../base/net.tess"
+private std_net_addr: ptr 'Constant slice U8 = /comptime/embedFile "../../base/net/addr.tess"
+private std_net_types: ptr 'Constant slice U8 = /comptime/embedFile "../../base/net/types.tess"
+private std_net_dns: ptr 'Constant slice U8 = /comptime/embedFile "../../base/net/dns.tess"
+private std_net_memory: ptr 'Constant slice U8 = /comptime/embedFile "../../base/net/memory.tess"
+
+private std_crypto: ptr 'Constant slice U8 = /comptime/embedFile "../../base/crypto.tess"
+private std_crypto_ct: ptr 'Constant slice U8 = /comptime/embedFile "../../base/crypto/ct.tess"
+private std_crypto_random: ptr 'Constant slice U8 = /comptime/embedFile "../../base/crypto/random.tess"
+private std_crypto_base64: ptr 'Constant slice U8 = /comptime/embedFile "../../base/crypto/base64.tess"
+private std_crypto_sha: ptr 'Constant slice U8 = /comptime/embedFile "../../base/crypto/sha.tess"
+private std_crypto_chacha20: ptr 'Constant slice U8 = /comptime/embedFile "../../base/crypto/chacha20.tess"
+private std_crypto_aes: ptr 'Constant slice U8 = /comptime/embedFile "../../base/crypto/aes.tess"
+private std_crypto_curve25519: ptr 'Constant slice U8 = /comptime/embedFile "../../base/crypto/curve25519.tess"
+private std_crypto_ec_nist: ptr 'Constant slice U8 = /comptime/embedFile "../../base/crypto/ec_nist.tess"
+private std_crypto_rsa: ptr 'Constant slice U8 = /comptime/embedFile "../../base/crypto/rsa.tess"
+
+private std_tls: ptr 'Constant slice U8 = /comptime/embedFile "../../base/tls.tess"
+private std_tls_der: ptr 'Constant slice U8 = /comptime/embedFile "../../base/tls/der.tess"
+private std_tls_x509: ptr 'Constant slice U8 = /comptime/embedFile "../../base/tls/x509.tess"
+private std_tls_record: ptr 'Constant slice U8 = /comptime/embedFile "../../base/tls/record.tess"
+private std_tls_handshake: ptr 'Constant slice U8 = /comptime/embedFile "../../base/tls/handshake.tess"
+
+private std_http: ptr 'Constant slice U8 = /comptime/embedFile "../../base/http.tess"
+private std_http_uri: ptr 'Constant slice U8 = /comptime/embedFile "../../base/http/uri.tess"
+private std_http_codec: ptr 'Constant slice U8 = /comptime/embedFile "../../base/http/codec.tess"
+private std_http_client: ptr 'Constant slice U8 = /comptime/embedFile "../../base/http/client.tess"
+private std_http_server: ptr 'Constant slice U8 = /comptime/embedFile "../../base/http/server.tess"
+
+private std_ws: ptr 'Constant slice U8 = /comptime/embedFile "../../base/ws.tess"
 
 private uni_props_top: ptr 'Constant slice U8 = /comptime/embedFile "../../base/unicode_data/props_top.bin"
 private uni_props_mid: ptr 'Constant slice U8 = /comptime/embedFile "../../base/unicode_data/props_mid.bin"
@@ -55,7 +87,7 @@ public lookupEmbeddedAsset = fun path: ptr $Rp slice U8 -> opt ptr 'Constant sli
     else if /str/endsWith path "unicode_data/norm_comp.bin". uni_norm_comp
     else null
 
-;;; Register all 25 embedded `base/*.tess` modules into `CompilerDb.virtual_modules`.
+;;; Register all embedded `base/*.tess` modules and networking/crypto submodules into `CompilerDb.virtual_modules`.
 public registerStdlib = fun cdb: ptr $Rdb (db/CompilerDb $Rd) -> ()
     with [/mem/ReadWrite Rdb, /mem/ReadWrite Rd, /mem/Alloc Rd, /ctrl/Err].
         cdb.registerVirtualModule "/ctrl" std_ctrl
@@ -64,6 +96,7 @@ public registerStdlib = fun cdb: ptr $Rdb (db/CompilerDb $Rd) -> ()
         cdb.registerVirtualModule "/fixed" std_fixed
         cdb.registerVirtualModule "/bits" std_bits
         cdb.registerVirtualModule "/hash" std_hash
+        cdb.registerVirtualModule "/compress" std_compress
         cdb.registerVirtualModule "/ops" std_ops
         cdb.registerVirtualModule "/refl" std_refl
         cdb.registerVirtualModule "/c" std_c
@@ -83,4 +116,35 @@ public registerStdlib = fun cdb: ptr $Rdb (db/CompilerDb $Rd) -> ()
         cdb.registerVirtualModule "/unicode" std_unicode
         cdb.registerVirtualModule "/ext" std_ext
         cdb.registerVirtualModule "/asset" std_asset
+
+        cdb.registerVirtualModule "/net" std_net
+        cdb.registerVirtualModule "/net/addr" std_net_addr
+        cdb.registerVirtualModule "/net/types" std_net_types
+        cdb.registerVirtualModule "/net/dns" std_net_dns
+        cdb.registerVirtualModule "/net/memory" std_net_memory
+
+        cdb.registerVirtualModule "/crypto" std_crypto
+        cdb.registerVirtualModule "/crypto/ct" std_crypto_ct
+        cdb.registerVirtualModule "/crypto/random" std_crypto_random
+        cdb.registerVirtualModule "/crypto/base64" std_crypto_base64
+        cdb.registerVirtualModule "/crypto/sha" std_crypto_sha
+        cdb.registerVirtualModule "/crypto/chacha20" std_crypto_chacha20
+        cdb.registerVirtualModule "/crypto/aes" std_crypto_aes
+        cdb.registerVirtualModule "/crypto/curve25519" std_crypto_curve25519
+        cdb.registerVirtualModule "/crypto/ec_nist" std_crypto_ec_nist
+        cdb.registerVirtualModule "/crypto/rsa" std_crypto_rsa
+
+        cdb.registerVirtualModule "/tls" std_tls
+        cdb.registerVirtualModule "/tls/der" std_tls_der
+        cdb.registerVirtualModule "/tls/x509" std_tls_x509
+        cdb.registerVirtualModule "/tls/record" std_tls_record
+        cdb.registerVirtualModule "/tls/handshake" std_tls_handshake
+
+        cdb.registerVirtualModule "/http" std_http
+        cdb.registerVirtualModule "/http/uri" std_http_uri
+        cdb.registerVirtualModule "/http/codec" std_http_codec
+        cdb.registerVirtualModule "/http/client" std_http_client
+        cdb.registerVirtualModule "/http/server" std_http_server
+
+        cdb.registerVirtualModule "/ws" std_ws
         ()
